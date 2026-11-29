@@ -123,6 +123,9 @@ const en = {
   timelineStandardDescription: "Summarize changes, show failures",
   timelineDetailedDescription: "Every step",
   timelineDefault: "Default",
+  liveReasoningBriefTitle: "Live thinking summary",
+  liveReasoningBriefDescription:
+    "Show the latest thinking heading or summary line in the running work card under Standard timeline level.",
   toolsSimpleNote: "These options apply in Standard and Detailed. Questions and plans still use the block text size.",
   toolsAdjust: "Adjust anyway",
   sectionTools: "Tool calls",
@@ -405,6 +408,9 @@ const zh: SettingsStrings = {
   timelineStandardDescription: "汇总改动，列出失败",
   timelineDetailedDescription: "显示每一步",
   timelineDefault: "默认",
+  liveReasoningBriefTitle: "实时思考简报",
+  liveReasoningBriefDescription:
+    "在默认“标准”时间线级别下，于运行中的工作过程卡片实时展示最新一段思考的标题或摘要。",
   toolsSimpleNote: "这些设置在标准和详细模式下生效；提问和计划仍使用块字号。",
   toolsAdjust: "仍要调整",
   sectionTools: "工具调用",

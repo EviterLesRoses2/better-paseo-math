@@ -18,9 +18,24 @@ export type WorkVerb = "read" | "edit" | "write" | "command";
 
 type FoldInput = Pick<ToolCallTimelineItem, "name" | "status" | "detail">;
 
-function pathOf(detail: FoldInput["detail"]): string | undefined {
+const ANTIGRAVITY_READ_TOOLS = new Set(["read_file", "view_file"]);
+const ANTIGRAVITY_WRITE_TOOLS = new Set(["write_file"]);
+const ANTIGRAVITY_EDIT_TOOLS = new Set(["edit_file"]);
+
+function pathOf(detail: FoldInput["detail"], name = ""): string | undefined {
   const path = (detail as { filePath?: unknown }).filePath;
-  return typeof path === "string" && path.length > 0 ? path : undefined;
+  if (typeof path === "string" && path.length > 0) return path;
+  if (detail.type === "unknown") {
+    const lower = name.toLowerCase();
+    if (ANTIGRAVITY_READ_TOOLS.has(lower) || ANTIGRAVITY_WRITE_TOOLS.has(lower) || ANTIGRAVITY_EDIT_TOOLS.has(lower)) {
+      const input = (detail as { input?: unknown }).input;
+      const agyPath = input && typeof input === "object"
+        ? (input as { Path?: unknown; path?: unknown }).Path ?? (input as { path?: unknown }).path
+        : undefined;
+      if (typeof agyPath === "string" && agyPath.length > 0) return agyPath;
+    }
+  }
+  return undefined;
 }
 
 /** The verb a successful call folds under, or null when it keeps its own place. */
@@ -30,17 +45,32 @@ export function foldedWorkVerb(item: FoldInput): WorkVerb | null {
   if (item.name.toLowerCase() === "apply_patch") return null;
   const detail = item.detail;
   switch (detail.type) {
-    case "read": return pathOf(detail) ? "read" : null;
-    case "edit": return pathOf(detail) ? "edit" : null;
-    case "write": return pathOf(detail) ? "write" : null;
+    case "read": return pathOf(detail, item.name) ? "read" : null;
+    case "edit": return pathOf(detail, item.name) ? "edit" : null;
+    case "write": return pathOf(detail, item.name) ? "write" : null;
     case "shell": return detail.exitCode === undefined || detail.exitCode === null || detail.exitCode === 0 ? "command" : null;
+    case "unknown": {
+      const lower = item.name.toLowerCase();
+      if (ANTIGRAVITY_READ_TOOLS.has(lower)) return pathOf(detail, item.name) ? "read" : null;
+      if (ANTIGRAVITY_WRITE_TOOLS.has(lower)) return pathOf(detail, item.name) ? "write" : null;
+      if (ANTIGRAVITY_EDIT_TOOLS.has(lower)) return pathOf(detail, item.name) ? "edit" : null;
+      if (lower === "run_command") {
+        const input = (detail as { input?: unknown }).input;
+        const output = (detail as { output?: unknown }).output;
+        const cmd = input && typeof input === "object" ? (input as { CommandLine?: unknown }).CommandLine : undefined;
+        const exit = output && typeof output === "object" ? (output as { exit_code?: unknown }).exit_code : undefined;
+        const okExit = typeof exit === "number" ? exit === 0 : true;
+        return typeof cmd === "string" && cmd.length > 0 && okExit ? "command" : null;
+      }
+      return null;
+    }
     default: return null;
   }
 }
 
 /** The file a folded edit or write changed. */
 export function foldedFilePath(item: FoldInput): string | undefined {
-  return pathOf(item.detail);
+  return pathOf(item.detail, item.name);
 }
 
 /**

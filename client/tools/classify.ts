@@ -28,6 +28,7 @@ import { CATALOG_TOOLS, readPaseoCatalog, type CatalogTool } from "./paseo-catal
 import { AGENT_OPERATIONS, readAgentOperation } from "./agent-operation";
 import { readPaseoResult } from "./paseo-result";
 import { readActivity, type ActivityData } from "./activity";
+import { mcpServiceIcon } from "./mcp-service-icon";
 import { normalizeForeignTool } from "./normalize";
 
 function extractStringProp(obj: unknown, key: string): string | undefined {
@@ -83,9 +84,13 @@ function isPaseoServer(server: string): boolean {
   return server === "paseo" || server.startsWith("paseo_");
 }
 
-/** An MCP answer: content blocks, or nothing yet while it runs or after it fails. */
+/** An MCP answer: content blocks, structured JSON, or nothing yet while it runs or fails. */
 function isMcpResult(output: unknown): boolean {
-  return output === undefined || output === null || Array.isArray(asRecord(output)?.content);
+  if (output === undefined || output === null) return true;
+  if (Array.isArray(output)) return true;
+  const rec = asRecord(output);
+  if (rec) return Array.isArray(rec.content) || Object.keys(rec).length > 0;
+  return false;
 }
 
 /**
@@ -96,9 +101,8 @@ function isMcpResult(output: unknown): boolean {
  * nothing by themselves, so they count only on an `unknown` detail, which is
  * what Codex and the OMP bridge send for every MCP call. A dotted name is
  * still looser: an ACP call is named by its title when it has no kind, and a
- * title can be a file name. So it also needs an MCP-shaped answer and must not
- * read as a file, unless it is one of Paseo's own tools, which the host
- * recognises by the `paseo.` prefix alone (`isPaseoToolName`).
+ * title can be a file name. So it needs either Paseo's own server prefix, a
+ * recognized MCP service icon without looking like a file, or an MCP-shaped answer.
  */
 export function readMcpName(rawName: string, detailType: string, output: unknown): McpName | undefined {
   if (rawName.startsWith("mcp__")) {
@@ -114,10 +118,11 @@ export function readMcpName(rawName: string, detailType: string, output: unknown
   const dotted = DOTTED_MCP_NAME.exec(rawName);
   if (!dotted) return undefined;
   const name = { server: dotted[1]!, tool: dotted[2]! };
-  if (isPaseoServer(name.server) && PASEO_TOOLS.has(name.tool)) return name;
+  if (isPaseoServer(name.server)) return name;
   const extension = rawName.split(".").pop() ?? "";
   const fileLike = languageFromPath(rawName) !== undefined || FILE_EXTENSIONS.has(extension);
-  return isMcpResult(output) && !fileLike ? name : undefined;
+  if (fileLike) return undefined;
+  return isMcpResult(output) || mcpServiceIcon(name.server, name.tool) !== undefined ? name : undefined;
 }
 
 /** Keeps an MCP call's own arguments and result under its server and tool. */
@@ -573,10 +578,11 @@ export function classifyTool(reported: ToolCallPayload): ToolCallView {
   };
   const output = detail.output ?? detail.result ?? detail.content ?? "";
 
-  // Universal path extraction across OMP, Paseo, Claude, and Codex formats
+  // Universal path extraction across OMP, Paseo, Claude, Codex, and Antigravity formats
   const filePath: string | undefined =
     asString(detail.filePath) ||
     asString(input.path) ||
+    asString(input.Path) ||
     asString(input.filePath) ||
     asString(input.file_path) ||
     asString(detail.path);
@@ -700,8 +706,8 @@ export function classifyTool(reported: ToolCallPayload): ToolCallView {
   } else if (rawName === "edit" || detailType === "edit") {
     toolKind = "edit";
     title = filePath ? `Edit ${filePath.split(/[/\\]/).pop() || filePath}` : "Edit file";
-    extra.oldString = asString(detail.oldString) ?? asString(input.old_string);
-    extra.newString = asString(detail.newString) ?? asString(input.new_string);
+    extra.oldString = asString(detail.oldString) ?? asString(input.old_string) ?? asString(input.Target);
+    extra.newString = asString(detail.newString) ?? asString(input.new_string) ?? asString(input.Replacement);
     if (!diff && (extra.oldString || extra.newString)) {
       extra.diff = lineDiff(extra.oldString ?? "", extra.newString ?? "");
       extra.diffFromText = true;

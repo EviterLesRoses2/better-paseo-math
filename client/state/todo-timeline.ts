@@ -51,7 +51,7 @@ export type TodoActivity =
 export type TodoRole = "full" | "summary" | "hidden";
 
 export function todoTaskStatus(task: TodoTask): "completed" | "in_progress" | "pending" {
-  if (task.completed === true || task.status === "completed") return "completed";
+  if (task.completed === true || task.status === "completed" || task.status === "done") return "completed";
   return task.status === "in_progress" ? "in_progress" : "pending";
 }
 

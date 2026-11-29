@@ -1,6 +1,7 @@
 import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { TimelineLevel } from "../preferences";
 import { classifyTool } from "./classify";
+import { antigravityTodoItems } from "./activity";
 import { foldsIntoFileCard } from "./standard-fold";
 
 const QUESTION_NAMES = new Set(["askuserquestion", "request_user_input", "request_user_input_async", "ask", "ask_user", "ask_user_question", "question"]);
@@ -15,6 +16,9 @@ export function showToolAtLevel(item: ToolCallTimelineItem, level: TimelineLevel
   const name = item.name.toLowerCase();
   if (name === "agent_message" || QUESTION_NAMES.has(name) || Array.isArray(item.metadata?.questions) || item.detail.type === "plan" || (name === "plan_approval" || name === "exitplanmode" || name === "exit_plan_mode")) return true;
   if (level === "simple" && name !== "hub") return false;
+  if (name === "update_steps" || antigravityTodoItems(item.name, item.detail as unknown as Record<string, unknown>) !== null) {
+    return true;
+  }
   const tool = classifyTool({ name: item.name, status: item.status, detail: item.detail, error: typeof item.error === "string" ? item.error : undefined });
   // The hub jobs row also feeds the existing background-work card.
   if (tool.hub?.kind === "jobs") return true;

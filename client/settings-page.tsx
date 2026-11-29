@@ -1130,6 +1130,19 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
           }
           look={look}
         />
+        <SettingRow
+          title={t.liveReasoningBriefTitle}
+          description={t.liveReasoningBriefDescription}
+          control={
+            <Toggle
+              value={preferences.liveReasoningBrief}
+              onChange={(liveReasoningBrief) => updateEnhancerPreferences({ liveReasoningBrief })}
+              label={t.liveReasoningBriefTitle}
+              look={look}
+            />
+          }
+          look={look}
+        />
       </Section>
 
       <Section title={t.sectionSpacing} look={look} hidden={!chat}>

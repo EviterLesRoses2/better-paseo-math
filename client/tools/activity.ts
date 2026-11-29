@@ -390,12 +390,186 @@ function readOpenCode({ name, status, detail, input }: ActivityInput): ActivityD
 
 const ANTIGRAVITY_VERBS: Record<string, string> = {
   read_file: "Read", write_file: "Write", manage_task: "Task", list_dir: "List", view_file: "Read",
+  update_steps: "Plan", run_workflow: "Workflow", send_message: "Message", define_subagent: "Define subagent",
+  manage_subagents: "Subagents", schedule: "Schedule", swarm: "Swarm",
 };
 
-function readAntigravity({ name, detail, input }: ActivityInput): ActivityData | undefined {
+const ANTIGRAVITY_TODO_STATUSES = new Set([
+  "pending", "in_progress", "done", "completed", "skipped", "failed", "blocked",
+]);
+
+/** Parses Antigravity `update_steps` step arrays into host `TodoTask` items. */
+export function antigravityTodoItems(
+  name: string,
+  detail: Record<string, unknown>,
+): { text: string; status: string; completed: boolean }[] | null {
+  const lower = name.toLowerCase();
+  const label = text(detail.label)?.toLowerCase();
+  const isUpdateSteps = lower === "update_steps" || ((lower === "other" || lower === "think") && label === "update_steps");
+  if (!isUpdateSteps) return null;
+
+  let steps: unknown;
+  const candidateInput = record(detail.input) ?? record(detail.arguments) ?? record(detail.args);
+  if (Array.isArray(candidateInput?.steps)) {
+    steps = candidateInput.steps;
+  } else if (detail.type === "plain_text" && typeof detail.text === "string") {
+    try {
+      const parsed = JSON.parse(detail.text);
+      if (Array.isArray(parsed)) steps = parsed;
+      else if (Array.isArray(record(parsed)?.steps)) steps = record(parsed)!.steps;
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+
+  const items: { text: string; status: string; completed: boolean }[] = [];
+  for (const raw of steps) {
+    const entry = record(raw);
+    if (!entry) return null;
+    const title = text(entry.title) ?? text(entry.text) ?? text(entry.content);
+    if (!title) return null;
+    const rawStatus = typeof entry.status === "string" ? entry.status : "pending";
+    if (!ANTIGRAVITY_TODO_STATUSES.has(rawStatus)) return null;
+    const completed = rawStatus === "done" || rawStatus === "completed";
+    items.push({ text: title, status: rawStatus === "done" ? "completed" : rawStatus, completed });
+  }
+  return items.length > 0 ? items : null;
+}
+
+function formatAntigravitySteps({ name, detail }: Pick<ActivityInput, "name" | "detail">): ActivityData | undefined {
+  const items = antigravityTodoItems(name, detail);
+  if (!items) return undefined;
+  const done = items.filter((todo) => todo.completed).length;
+  const current = items.find((todo) => todo.status === "in_progress");
+  const list = items.map((todo) => {
+    const suffix = todo.status === "in_progress"
+      ? " *(in progress)*"
+      : todo.status === "failed" || todo.status === "blocked"
+        ? ` *(${todo.status})*`
+        : todo.status === "skipped"
+          ? " *(skipped)*"
+          : "";
+    return `- [${todo.completed ? "x" : " "}] ${todo.text}${suffix}`;
+  }).join("\n");
+  return {
+    verb: "Plan", target: current?.text, meta: [`${done}/${items.length} done`], icon: "ListTodo",
+    sections: section(undefined, list, "markdown"),
+  };
+}
+
+function readAntigravityNamed(toolName: string, { status, detail, input }: ActivityInput): ActivityData | undefined {
+  const output = contentText(detail.output) ?? (typeof detail.text === "string" ? detail.text : undefined);
+  switch (toolName) {
+    case "manage_task": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      const action = text(input.Action) ?? text(input.action);
+      const taskId = text(input.TaskId) ?? text(input.taskId);
+      return {
+        verb: "Task",
+        target: [action, taskId ? shortId(taskId) : undefined].filter(Boolean).join(" ") || firstLine(output),
+        meta: [],
+        icon: "Activity",
+        sections: [...section("Input", text(input.Input), "code"), ...section("Output", output, "code")],
+      };
+    }
+    case "schedule": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      const cron = text(input.CronExpression);
+      const seconds = typeof input.DurationSeconds === "number" ? input.DurationSeconds : undefined;
+      const prompt = text(input.Prompt);
+      const meta = [cron, seconds !== undefined ? `in ${formatSeconds(seconds)}` : undefined, input.IsDaemon ? "daemon" : undefined]
+        .filter((entry): entry is string => Boolean(entry));
+      return {
+        verb: "Schedule",
+        target: firstLine(prompt) ?? cron,
+        meta,
+        icon: "CalendarClock",
+        sections: section("Prompt", prompt, "markdown"),
+      };
+    }
+    case "run_workflow": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      return {
+        verb: "Workflow",
+        target: text(input.Description) ?? text(input.ScriptPath),
+        meta: [],
+        icon: "Workflow",
+        sections: [
+          ...section("Script", text(input.ScriptPath), "path"),
+          ...section("Script", text(input.Script), "code", "python"),
+          ...section("Result", output, "code"),
+        ],
+      };
+    }
+    case "swarm": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      const action = text(input.action);
+      const target = [action, text(input.name), text(input.title)].filter(Boolean).join(" ");
+      return {
+        verb: "Swarm",
+        target: target || firstLine(text(input.brief)),
+        meta: typeof input.n === "number" ? [plural(input.n, "worker")] : [],
+        icon: "Users",
+        sections: [...section("Brief", text(input.brief), "markdown"), ...section("Output", output, "code")],
+      };
+    }
+    case "send_message": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      const recipient = text(input.Recipient);
+      const message = text(input.Message);
+      return {
+        verb: status === "running" ? "Sending message" : "Sent message",
+        target: firstLine(message),
+        meta: recipient ? [`to ${shortId(recipient)}`] : [],
+        icon: "Send",
+        sections: section(undefined, message, "markdown"),
+      };
+    }
+    case "define_subagent": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      return {
+        verb: "Define subagent",
+        target: text(input.Name),
+        meta: [],
+        icon: "Bot",
+        sections: [
+          ...section("Description", text(input.Description), "markdown"),
+          ...section("System prompt", text(input.SystemPrompt), "markdown"),
+        ],
+      };
+    }
+    case "manage_subagents": {
+      if (detail.type === "plain_text" && Object.keys(input).length === 0) return undefined;
+      const action = text(input.Action);
+      return {
+        verb: "Subagents",
+        target: action,
+        meta: [],
+        icon: "Users",
+        sections: section("Output", output, "code"),
+      };
+    }
+  }
+  return undefined;
+}
+
+function readAntigravity(call: ActivityInput): ActivityData | undefined {
+  const { name, detail, input } = call;
+  const steps = formatAntigravitySteps(call);
+  if (steps) return steps;
+
+  const lowerName = name.toLowerCase();
+  const label = text(detail.label);
+  const direct = readAntigravityNamed(lowerName, call);
+  if (direct) return direct;
+
   // Antigravity names every call `other`, or `think` for its task tools; what it did is in the label.
   if (name !== "other" && name !== "think") return undefined;
-  const label = text(detail.label);
+  if (label) {
+    const labeled = readAntigravityNamed(label.toLowerCase(), call);
+    if (labeled) return labeled;
+  }
   if (detail.type === "plain_text" && label && /^[a-z]+(?:_[a-z]+)+$/.test(label)) {
     const body = typeof detail.text === "string" ? detail.text : undefined;
     // A short answer ("59 lines, 5446 bytes") is the row's meta; a long one its body.

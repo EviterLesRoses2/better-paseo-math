@@ -7,7 +7,15 @@ import { createAgentTimelinePageReader, getAgentTimelinePageReader, type AgentTi
 import { completedTurnFooters, startsTurn, type CompletedTurnFooter, type Entry, type TurnMarks } from "./turn-duration";
 import { hostDropsItem } from "../tools/host-dropped";
 import { getEnhancerPreferences } from "../preferences";
-import { collectTurnWork, liveCallSignature, splitTurns, workSignature, type TurnSpan, type TurnWork } from "./turn-work";
+import {
+  collectTurnWork,
+  extractCompletedReasoningBrief,
+  liveCallSignature,
+  splitTurns,
+  workSignature,
+  type TurnSpan,
+  type TurnWork,
+} from "./turn-work";
 
 type Timeline = Pick<PaseoAgentTimelineHandle, "refetch" | "subscribe">;
 interface Target { at: number; text: string }
@@ -125,7 +133,9 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
   let index: TurnIndex | null = null;
   const live = new Map<string, ToolCallTimelineItem>();
   let liveRevision = 0;
-  let liveThinking = false;
+  let liveThinking: boolean | null = null;
+  let liveThoughtRaw = "";
+  let liveCompletedBrief: string | null = null;
   let liveRetains = 0;
   const workListeners = new Map<string, Set<() => void>>();
   const works = new Map<string, { entries: Entry[]; liveRevision: number; owns: (text: string) => boolean; work: TurnWork | null }>();
@@ -251,7 +261,12 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
     workEntries = items;
     index = null;
     // The read now holds every call the subscription delivered before it.
-    if (!isRunning) live.clear();
+    if (!isRunning) {
+      live.clear();
+      liveThinking = null;
+      liveThoughtRaw = "";
+      liveCompletedBrief = null;
+    }
     publish();
     if (ticket === generation && !needsOlder(entries, fromStart)) dirty = false;
   }
@@ -289,8 +304,12 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
     if (unsubscribe) return;
     unsubscribe = pageReader.observe(source(), ({ event }) => {
       if (event.type === "timeline") {
-        if (event.item.type === "tool_call") noteLiveCall(event.item);
-        noteLiveThinking(event.item.type === "reasoning");
+        let changed = false;
+        if (event.item.type === "tool_call") changed = noteLiveCall(event.item);
+        if (noteLiveThinking(event.item.type === "reasoning", event.item.type === "reasoning" ? event.item.text : undefined)) {
+          changed = true;
+        }
+        if (changed) notifyLiveWork();
         return;
       }
       if (event.type === "replacement" || event.type === "subscription_restored") {
@@ -299,7 +318,9 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
         footers = new Map();
         index = null;
         live.clear();
-        liveThinking = false;
+        liveThinking = null;
+        liveThoughtRaw = "";
+        liveCompletedBrief = null;
         liveRevision++;
         if (event.type === "replacement") usageByTurn.clear();
         recordedStale = true;
@@ -314,7 +335,7 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
         // The server records every ended turn's timing, and usage on completion.
         if (event.type !== "turn_started") recordedStale = true;
         else if (live.size) { live.clear(); liveRevision++; }
-        noteLiveThinking(false);
+        if (noteLiveThinking(false)) notifyLiveWork();
         if (retained()) void refresh();
       }
     });
@@ -332,7 +353,9 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
     footers = new Map();
     index = null;
     live.clear();
-    liveThinking = false;
+    liveThinking = null;
+    liveThoughtRaw = "";
+    liveCompletedBrief = null;
     works.clear();
     lineCounts.clear();
   }
@@ -359,32 +382,60 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
     return index;
   }
 
+  function notifyLiveWork() {
+    workListeners.get(workAnchorKey({ kind: "live" }))?.forEach((listener) => listener());
+  }
+
+  function hasTrailingReasoning(): boolean {
+    if (!split.running || !workEntries.length) return false;
+    const tail = workEntries[workEntries.length - 1]!.item;
+    return tail.type === "reasoning" && Boolean(tail.text.trim());
+  }
+
+  /**
+   * Whether the newest item the subscription delivered is a thought: the
+   * running card says the agent is thinking (with an optional brief), which the
+   * standard level draws no row for. Only a change or settled brief is
+   * published, not every streamed chunk.
+   */
+  function noteLiveThinking(next: boolean, chunk?: string): boolean {
+    if (!next) {
+      const wasThinking = liveThinking === true || (liveThinking === null && hasTrailingReasoning());
+      liveThinking = false;
+      if (!wasThinking && liveThoughtRaw === "") return false;
+      liveThoughtRaw = "";
+      liveCompletedBrief = null;
+      liveRevision++;
+      return true;
+    }
+    const piece = typeof chunk === "string" ? chunk : "";
+    if (piece) {
+      if (liveThoughtRaw && piece.startsWith(liveThoughtRaw)) liveThoughtRaw = piece;
+      else liveThoughtRaw += piece;
+    }
+    const nextCompleted = extractCompletedReasoningBrief(liveThoughtRaw);
+    const changed = liveThinking !== true || nextCompleted !== liveCompletedBrief;
+    liveThinking = true;
+    liveCompletedBrief = nextCompleted;
+    if (!changed) return false;
+    liveRevision++;
+    return true;
+  }
+
   /**
    * A call the subscription delivered. Copied only while something retains
    * the live anchor. Only a change of status, kind, path or command notifies
    * that listener. Streamed output, or another chunk of the same edit, does not.
    */
-  /**
-   * Whether the newest item the subscription delivered is a thought: the
-   * running card says the agent is thinking, which the standard level draws
-   * no row for. Only a change is published, not every streamed chunk.
-   */
-  function noteLiveThinking(next: boolean) {
-    if (liveThinking === next) return;
-    liveThinking = next;
-    liveRevision++;
-    workListeners.get(workAnchorKey({ kind: "live" }))?.forEach((listener) => listener());
-  }
-
-  function noteLiveCall(item: ToolCallTimelineItem) {
+  function noteLiveCall(item: ToolCallTimelineItem): boolean {
     const listeners = workListeners.get(workAnchorKey({ kind: "live" }));
     // Nobody is drawing the running card, so the call's payload is not copied.
-    if (!item.callId || !listeners?.size) return;
+    if (!item.callId || !listeners?.size) return false;
     const previous = live.get(item.callId);
     live.set(item.callId, item);
-    if (previous && liveCallSignature(previous) === liveCallSignature(item)) return;
+    if (previous && liveCallSignature(previous) === liveCallSignature(item)) return false;
     liveRevision++;
-    listeners.forEach((listener) => listener());
+    return true;
   }
 
   /**
@@ -402,12 +453,19 @@ export function createTurnFooterStore(source: () => Timeline, loadRecorded?: (si
       (!dependsOnLive || cached.liveRevision === liveRevision)) return cached.work;
     let next: TurnWork | null = null;
     if (span && (anchor.kind === "live" || (span.reply !== null && owns(span.reply.text)))) {
-      const collected = collectTurnWork(workEntries, span, key, live, liveThinking);
+      const tailEntry = workEntries[span.end]?.item;
+      const effectiveThinking = liveThinking !== null
+        ? liveThinking
+        : Boolean(span.active && tailEntry?.type === "reasoning" && tailEntry.text.trim());
+      const collected = collectTurnWork(workEntries, span, key, live, effectiveThinking, liveThoughtRaw || null);
       if (anchor.kind === "reply") {
         const footer = get(anchor.at, anchor.text);
         if (footer && footer.durationMs !== null) collected.durationMs = footer.durationMs;
       }
-      next = collected.steps.length || collected.current ? collected : null;
+      next = anchor.kind === "live"
+        ? (collected.steps.length || collected.current || (collected.running && (collected.thinking || collected.thought !== null))
+          ? collected : null)
+        : (collected.steps.length || collected.current ? collected : null);
     }
     if (cached && workSignature(cached.work) === workSignature(next)) next = cached.work;
     works.set(key, { entries: workEntries, liveRevision, owns, work: next });

@@ -55,12 +55,115 @@ function readCursorTool(payload: ToolCallPayload, input: Record<string, unknown>
   return mcpCall(payload, server, tool, input.args, undefined, text(output?.error));
 }
 
+function stripToolSummary(input: Record<string, unknown>): Record<string, unknown> {
+  if (!("toolSummary" in input)) return input;
+  const { toolSummary: _summary, ...rest } = input;
+  return rest;
+}
+
+/** Antigravity's native tools arriving unmapped (`detail.type === "unknown"`), normalized for classifyTool. */
+function normalizeAntigravityTool(
+  payload: ToolCallPayload,
+  detail: Record<string, unknown>,
+  input: Record<string, unknown>,
+  output: Record<string, unknown> | undefined,
+): ToolCallPayload | undefined {
+  const lower = payload.name.toLowerCase();
+  if (lower === "call_mcp_tool") {
+    const server = text(input.ServerName);
+    const tool = text(input.ToolName);
+    if (server && tool) return mcpCall(payload, server, tool, input.Arguments ?? {}, detail.output);
+  }
+  if (payload.name.startsWith("mcp_") && !payload.name.startsWith("mcp__")) {
+    const cleanedInput = stripToolSummary(input);
+    if (payload.name.startsWith("mcp_paseo_")) {
+      const tool = payload.name.slice("mcp_paseo_".length);
+      if (tool) return mcpCall(payload, "paseo", tool, cleanedInput, detail.output);
+    }
+    if (payload.name.startsWith("mcp_node_repl_")) {
+      const tool = payload.name.slice("mcp_node_repl_".length);
+      if (tool) return mcpCall(payload, "node_repl", tool, cleanedInput, detail.output);
+    }
+    const match = /^mcp_([a-z0-9-]+)_(.+)$/i.exec(payload.name);
+    if (match) return mcpCall(payload, match[1]!, match[2]!, cleanedInput, detail.output);
+  }
+  if (lower === "run_command" && text(input.CommandLine)) {
+    return {
+      ...payload,
+      detail: {
+        type: "shell",
+        command: input.CommandLine,
+        output: text(output?.output) ?? text(detail.output),
+        exitCode: typeof output?.exit_code === "number" ? output.exit_code : undefined,
+      },
+    };
+  }
+  if ((lower === "read_file" || lower === "view_file") && text(input.Path)) {
+    const offset = typeof input.StartLine === "number" ? input.StartLine : undefined;
+    const end = typeof input.EndLine === "number" ? input.EndLine : undefined;
+    return {
+      ...payload,
+      detail: {
+        type: "read",
+        filePath: input.Path,
+        offset,
+        limit: offset !== undefined && end !== undefined && end >= offset ? end - offset + 1 : undefined,
+        content: text(detail.output),
+      },
+    };
+  }
+  if (lower === "write_file" && text(input.Path)) {
+    return {
+      ...payload,
+      detail: {
+        type: "write",
+        filePath: input.Path,
+        content: typeof input.Content === "string" ? input.Content : undefined,
+      },
+    };
+  }
+  if (lower === "edit_file" && text(input.Path)) {
+    return {
+      ...payload,
+      detail: {
+        type: "edit",
+        filePath: input.Path,
+        oldString: typeof input.Target === "string" ? input.Target : undefined,
+        newString: typeof input.Replacement === "string" ? input.Replacement : undefined,
+      },
+    };
+  }
+  if (lower === "search_web" && text(input.query)) {
+    return {
+      ...payload,
+      detail: {
+        type: "search",
+        toolName: "web_search",
+        query: input.query,
+        content: text(detail.output),
+      },
+    };
+  }
+  if (lower === "invoke_subagent" && (text(input.Role) || text(input.Prompt) || text(input.TypeName))) {
+    return {
+      ...payload,
+      detail: {
+        type: "sub_agent",
+        subAgentType: text(input.TypeName),
+        description: text(input.Role) ?? text(input.TypeName),
+        prompt: text(input.Prompt),
+        log: text(detail.output) ?? "",
+      },
+    };
+  }
+  return undefined;
+}
+
 export function normalizeForeignTool(payload: ToolCallPayload): ToolCallPayload {
   const detail = record(payload.detail);
   if (!detail || detail.type !== "unknown") return payload;
-  const input = record(detail.input);
+  const input = record(detail.input) ?? {};
   const output = record(detail.output);
-  if (!input) return payload;
   if (input.variant === "UseTool") return readGrokUseTool(payload, input, output) ?? payload;
   if (payload.name === "other") {
     if (input.providerIdentifier !== undefined) return readCursorTool(payload, input, output) ?? payload;
@@ -76,5 +179,5 @@ export function normalizeForeignTool(payload: ToolCallPayload): ToolCallPayload 
   if (payload.name === "webfetch" && text(input.url)) {
     return { ...payload, detail: { type: "fetch", url: input.url, result: text(detail.output) } };
   }
-  return payload;
+  return normalizeAntigravityTool(payload, detail, input, output) ?? payload;
 }

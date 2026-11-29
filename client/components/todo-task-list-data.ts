@@ -1,10 +1,10 @@
-import type { TaskListData, TaskItemData } from "../../shared/contracts";
+import type { TaskListData, TaskItemData, TaskStatus } from "../../shared/contracts";
 import { todoTaskStatus, type TodoTask } from "../state/todo-timeline";
 
 /** A host todo list as the checklist draws it. */
 export function todoTaskListData(items: readonly TodoTask[]): TaskListData {
   const tasks: TaskItemData[] = (items || []).map((task, idx) => {
-    const status = todoTaskStatus(task);
+    const status: TaskStatus = task.status === "failed" || task.status === "blocked" ? "blocked" : todoTaskStatus(task);
     const text = typeof task.text === "string" ? task.text : "Untitled task";
     return {
       id: typeof task.id === "string" ? task.id : `todo-${idx}`,

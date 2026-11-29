@@ -260,23 +260,38 @@ export const TurnWorkCard = memo(function TurnWorkCard({ agentId, at, work, stor
  */
 function ActivityLine({ work, text, tokens }: { work: TurnWork; text: (typeof STRINGS)["en"]; tokens: ExtendedThemeTokens }) {
   const styles = useCardStyles(tokens);
-  const { verb, target, live } = work.current ? { verb: text.doing[work.current.verb], target: work.current.target, live: true }
-    : work.thinking ? { verb: text.thinking, target: null, live: true }
-    : work.latest ? { verb: text.done[work.latest.verb], target: activityTarget(work.latest), live: false }
-    : { verb: text.thinking, target: null, live: true };
+  const { liveReasoningBrief } = useEnhancerPreferences();
+  const { verb, target, live, isThought } = work.current
+    ? { verb: text.doing[work.current.verb], target: work.current.target, live: true, isThought: false }
+    : work.thinking
+      ? { verb: text.thinking, target: liveReasoningBrief ? work.thought : null, live: true, isThought: true }
+      : work.latest
+        ? { verb: text.done[work.latest.verb], target: activityTarget(work.latest), live: false, isThought: false }
+        : { verb: text.thinking, target: liveReasoningBrief ? work.thought : null, live: true, isThought: true };
   return (
     <View style={styles.current} accessibilityLabel={target ? `${verb} ${target}` : verb}>
       <View style={styles.slot}>{live ? <RunningDot color={tokens.accent} /> : null}</View>
       <Text style={live ? styles.verb : styles.verbDone} numberOfLines={1}>{verb}</Text>
-      {/* A code surface, as the file paths: the host's UI font rule would replace the monospace family on web. */}
-      {target ? <Text {...(codeSurface as object)} style={live ? styles.command : styles.commandDone} numberOfLines={1}>{target}</Text> : null}
+      {target ? isThought
+        ? <Text style={styles.thought} numberOfLines={1}>{target}</Text>
+        : /* A code surface, as the file paths: the host's UI font rule would replace the monospace family on web. */
+          <Text {...(codeSurface as object)} style={live ? styles.command : styles.commandDone} numberOfLines={1}>{target}</Text>
+        : null}
     </View>
   );
 }
 
 /** A finished step's command or path, as the status line names it. */
 function activityTarget(step: WorkStep): string | null {
-  if (step.verb === "command") return step.item.detail.type === "shell" ? step.item.detail.command ?? null : null;
+  if (step.verb === "command") {
+    if (step.item.detail.type === "shell") return step.item.detail.command ?? null;
+    if (step.item.detail.type === "unknown" && step.item.name.toLowerCase() === "run_command") {
+      const input = (step.item.detail as { input?: unknown }).input;
+      const cmd = input && typeof input === "object" ? (input as { CommandLine?: unknown }).CommandLine : undefined;
+      return typeof cmd === "string" && cmd.length > 0 ? cmd : null;
+    }
+    return null;
+  }
   return step.filePath ?? null;
 }
 
@@ -833,6 +848,8 @@ function createCardStyles(tokens: ExtendedThemeTokens) {
       fontSize: block.target.size, lineHeight: block.target.lineHeight },
     commandDone: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, color: tokens.row.meta, fontFamily: tokens.fontMono,
       fontSize: block.target.size, lineHeight: block.target.lineHeight },
+    thought: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, color: tokens.row.target, fontFamily: tokens.fontUi,
+      fontSize: block.label.size, lineHeight: block.label.lineHeight },
     files: { marginTop: space.xs, borderWidth: 1, borderColor: tokens.border,
       borderRadius: 10, paddingHorizontal: inset, paddingTop: space.xs / 2, paddingBottom: space.xs },
     // Bare while closed: the header row's own height, an even inset above and below.

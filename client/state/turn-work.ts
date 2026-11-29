@@ -50,6 +50,8 @@ export interface TurnWork {
   latest: WorkStep | null;
   /** The running turn's newest item is a thought (`thinking` of `collectTurnWork`). */
   thinking: boolean;
+  /** A single-line summary of the running turn's active thought, when thinking. */
+  thought: string | null;
   /** The turn's first reasoning text, the source of the opened card's intent line. */
   intent: string | null;
   /** When the turn's first loaded item arrived: rows before it belong to earlier turns. */
@@ -105,7 +107,97 @@ export function splitTurns(entries: readonly Entry[], options: TurnSplitOptions)
 }
 
 function commandOf(item: ToolCallTimelineItem): string | null {
-  return item.detail.type === "shell" && item.detail.command ? item.detail.command : null;
+  if (item.detail.type === "shell" && item.detail.command) return item.detail.command;
+  if (item.detail.type === "unknown" && item.name.toLowerCase() === "run_command") {
+    const input = (item.detail as { input?: unknown }).input;
+    const cmd = input && typeof input === "object" ? (input as { CommandLine?: unknown }).CommandLine : undefined;
+    if (typeof cmd === "string" && cmd.length > 0) return cmd;
+  }
+  return null;
+}
+
+function cleanReasoningLine(line: string): string {
+  let cleaned = line.trim();
+  for (;;) {
+    const stripped = cleaned.replace(/^(?:[#>*\-\u2022]+|\d+[.)])\s+/, "");
+    if (stripped === cleaned) break;
+    cleaned = stripped.trimStart();
+  }
+  cleaned = cleaned.replace(/^[#>]+\s*/, "");
+  return cleaned
+    .replace(/\*\*|__/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function capReasoningBrief(candidate: string, maxLength: number): string {
+  if (candidate.length <= maxLength) return candidate;
+  return `${candidate.slice(0, Math.max(1, maxLength - 1)).trimEnd()}\u2026`;
+}
+
+function matchSectionHeading(lines: readonly string[], completedOnly: boolean): string | null {
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const trimmed = lines[index]!.trim();
+    if (!trimmed) continue;
+    const isBold = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)[.:\uff1a]?$/.test(trimmed);
+    const isAtx = /^#+\s+\S/.test(trimmed);
+    if (!isBold && !isAtx) continue;
+    if (completedOnly && isAtx && !isBold && index === lines.length - 1 && !/[.!?\u3002\uff01\uff1f\u2026:\uff1a]$/.test(trimmed)) {
+      const inner = trimmed.replace(/^#+\s*/, "");
+      if (!/^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)[.:\uff1a]?$/.test(inner)) continue;
+    }
+    const cleaned = cleanReasoningLine(trimmed);
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+/**
+ * Extracts a compact one-line brief from reasoning text, preferring the newest
+ * Markdown/bold section heading when present so Antigravity/Gemini milestone
+ * labels remain visible instead of being replaced by trailing body prose.
+ */
+export function extractReasoningBrief(text: string | null | undefined, maxLength = 140): string | null {
+  if (!text) return null;
+  const normalized = text.replace(/\r\n/g, "\n");
+  const heading = matchSectionHeading(normalized.split("\n"), false);
+  if (heading) return capReasoningBrief(heading, maxLength);
+  const paragraphs = normalized.split(/\n\s*\n+/);
+  for (let pIndex = paragraphs.length - 1; pIndex >= 0; pIndex--) {
+    const paragraph = paragraphs[pIndex]!;
+    for (const line of paragraph.split("\n")) {
+      const candidate = cleanReasoningLine(line);
+      if (candidate) return capReasoningBrief(candidate, maxLength);
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a brief only once a heading or paragraph opening has settled,
+ * falling back to the prior completed heading/paragraph while a newer one is
+ * still mid-token so streaming delta chunks avoid flicker and notification spam.
+ */
+export function extractCompletedReasoningBrief(text: string | null | undefined, maxLength = 140): string | null {
+  if (!text) return null;
+  const normalized = text.replace(/\r\n/g, "\n");
+  const heading = matchSectionHeading(normalized.split("\n"), true);
+  if (heading) return capReasoningBrief(heading, maxLength);
+  const paragraphs = normalized.split(/\n\s*\n+/);
+  for (let pIndex = paragraphs.length - 1; pIndex >= 0; pIndex--) {
+    const pLines = paragraphs[pIndex]!.split("\n");
+    const firstIndex = pLines.findIndex((line) => cleanReasoningLine(line) !== "");
+    if (firstIndex < 0) continue;
+    const rawFirst = pLines[firstIndex]!.trim();
+    const candidate = cleanReasoningLine(rawFirst);
+    if (!candidate) continue;
+    const hasFollowingLine = firstIndex < pLines.length - 1;
+    const closedHeading = /^\s*(?:#+\s*)?(?:\*\*[^*]+\*\*|__[^_]+__)/.test(rawFirst);
+    const endsSentence = /[.!?\u3002\uff01\uff1f\u2026:\uff1a]$/.test(candidate);
+    if (hasFollowingLine || closedHeading || endsSentence) return capReasoningBrief(candidate, maxLength);
+  }
+  return null;
 }
 
 /** What a running call will fold as, and the command or path it names. */
@@ -124,14 +216,22 @@ function pendingStep(item: ToolCallTimelineItem): { verb: WorkVerb; target: stri
  * item is a thought, which the standard level does not draw.
  */
 export function collectTurnWork(entries: readonly Entry[], span: TurnSpan, key: string,
-  live?: ReadonlyMap<string, ToolCallTimelineItem>, thinking = false): TurnWork {
+  live?: ReadonlyMap<string, ToolCallTimelineItem>, thinking = false, liveThought?: string | null): TurnWork {
   const calls = new Map<string, ToolCallTimelineItem>();
   let intent: string | null = null;
+  let trailingReasoning: string | null = null;
   for (let index = span.start; index <= span.end; index++) {
     const item = entries[index]!.item;
     // A call the timeline does not draw is not counted or listed either.
-    if (item.type === "tool_call" && !isUndrawnCall(item)) calls.set(item.callId, item);
-    else if (item.type === "reasoning" && intent === null && item.text.trim()) intent = item.text;
+    if (item.type === "tool_call" && !isUndrawnCall(item)) {
+      calls.set(item.callId, item);
+      trailingReasoning = null;
+    } else if (item.type === "reasoning" && item.text.trim()) {
+      if (intent === null) intent = item.text;
+      trailingReasoning = item.text;
+    } else if (index > span.start || item.type !== "user_message") {
+      trailingReasoning = null;
+    }
   }
   if (span.active && live) for (const [callId, item] of live) if (!isUndrawnCall(item)) calls.set(callId, item);
   const steps: WorkStep[] = [];
@@ -151,6 +251,11 @@ export function collectTurnWork(entries: readonly Entry[], span: TurnSpan, key: 
       if (list) list.push(callId); else files.set(filePath, [callId]);
     }
   }
+  const activeThinking = span.active && thinking;
+  const thoughtSource = liveThought && liveThought.trim() ? liveThought : trailingReasoning;
+  const thought = activeThinking
+    ? (extractCompletedReasoningBrief(thoughtSource) ?? extractReasoningBrief(thoughtSource))
+    : null;
   const lastAt = Date.parse(entries[span.end]!.timestamp);
   const duration = span.prompt && !span.active ? lastAt - span.prompt.at : NaN;
   return {
@@ -164,7 +269,8 @@ export function collectTurnWork(entries: readonly Entry[], span: TurnSpan, key: 
     files: [...files].map(([path, callIds]) => ({ path, callIds })),
     current,
     latest: steps.at(-1) ?? null,
-    thinking: span.active && thinking,
+    thinking: activeThinking,
+    thought,
     intent,
     since: Date.parse(entries[span.start]!.timestamp),
   };
@@ -174,7 +280,7 @@ export function collectTurnWork(entries: readonly Entry[], span: TurnSpan, key: 
 export function workSignature(work: TurnWork | null): string {
   if (!work) return "";
   return [work.running, work.complete, work.durationMs, work.since, work.current?.callId ?? "", work.current?.verb ?? "",
-    work.thinking, work.intent?.length ?? -1, work.toolCalls,
+    work.thinking, work.thought ?? "", work.intent?.length ?? -1, work.toolCalls,
     ...work.steps.map((step) => `${step.callId}:${step.verb}:${step.filePath ?? ""}`)].join("|");
 }
 

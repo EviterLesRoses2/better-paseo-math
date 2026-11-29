@@ -132,6 +132,8 @@ export interface EnhancerPreferences {
   /** Draw the chat with the plugin. Off leaves every chat row to Paseo; the Tasks board does not depend on it. */
   chatEnabled: boolean;
   timelineLevel: TimelineLevel;
+  /** Under Standard timeline level, show a one-line summary of the latest thinking block in the running work card. */
+  liveReasoningBrief: boolean;
   /** Enhance prompt rows when Paseo confirms that they have no attachments. */
   enhancedUserBubble: boolean;
   /**
@@ -242,6 +244,7 @@ export const DEFAULT_PREFERENCES: Readonly<EnhancerPreferences> = {
   previewStripes: true,
   chatEnabled: true,
   timelineLevel: "standard",
+  liveReasoningBrief: true,
   enhancedUserBubble: true,
   selectionActions: true,
   assistantMarkdown: true,

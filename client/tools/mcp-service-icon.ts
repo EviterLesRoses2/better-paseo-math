@@ -97,6 +97,10 @@ const MCP_SERVICE_ICONS: readonly (readonly [RegExp, string])[] = [
   [/browserbase|browseruse|browsermcp|browsertools|agentbrowser/, "AppWindow"],
   [/desktopcommander/, "SquareTerminal"],
   [/computeruse|cuadriver|cuastudio|^(mcpserver)?lcu(mcp|server)?$/, "MousePointer2"],
+  [/calendar/, "Calendar"],
+  [/email|mail/, "Mail"],
+  [/baidumap|amap|maps/, "MapPin"],
+  [/voicerec|whisper|transcrib/, "Mic"],
 ];
 
 /**

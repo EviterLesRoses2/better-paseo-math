@@ -16,7 +16,7 @@ import { useDisclosure } from "./state/disclosure-store";
 import { TaskList, TaskListPanel, useTaskListPanel } from "./components/task-list";
 import { TaskActivityRow } from "./components/task-activity-row";
 import { HOST_ITEM_GAP, deriveTodoActivities, useLatestTodoItems, useMatchingTodo, useTodoTimeline, type EmptyGapTakeBack, type TodoTask } from "./state/todo-timeline";
-import { grokTodoItems } from "./tools/activity";
+import { antigravityTodoItems, grokTodoItems } from "./tools/activity";
 import { ConversationDialog, type ConversationDialogKind } from "./components/conversation-actions";
 import { ToolbarButton } from "./ui/toolbar-button";
 import { UserMessage } from "./components/user-message";
@@ -204,7 +204,13 @@ function LiveToolCallRendererBody(props: PluginTimelineItemProps<LiveToolCallPay
   const data = item.data;
 
   const grokTodos = useMemo(() => data.status === "completed" ? grokTodoItems(data.detail ?? {}) : null, [data.detail, data.status]);
-  const duplicateTodo = useMatchingTodo(agentId, timestamp.getTime(), grokTodos);
+  const antigravityTodos = useMemo(
+    () => data.status !== "failed" && data.status !== "canceled"
+      ? antigravityTodoItems(data.name, data.detail ?? {})
+      : null,
+    [data.name, data.detail, data.status],
+  );
+  const duplicateTodo = useMatchingTodo(agentId, timestamp.getTime(), grokTodos ?? antigravityTodos);
 
   const view = useMemo(() => classifyTool(data), [data]);
   // The host rewrites a call's timestamp as its result arrives, but keeps
@@ -283,6 +289,12 @@ function LiveToolCallRendererBody(props: PluginTimelineItemProps<LiveToolCallPay
       timestamp={new Date(duplicateTodo.at)} sequence={duplicateTodo.sequence}
       item={{ type: "plugin", kind: "omp-todo", version: 1,
         data: { items: duplicateTodo.items as unknown as Array<Record<string, unknown>>, phase: "complete" } }} />
+  </BlockPlacement>;
+
+  if (antigravityTodos) return <BlockPlacement agentId={agentId} timestamp={timestamp} kind="todo">
+    <LiveTodoRendererBody {...props}
+      item={{ type: "plugin", kind: "omp-todo", version: 1,
+        data: { items: antigravityTodos as unknown as Array<Record<string, unknown>>, phase: data.phase ?? "complete" } }} />
   </BlockPlacement>;
 
   return (
