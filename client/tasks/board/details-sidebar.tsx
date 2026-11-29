@@ -16,7 +16,7 @@ import { usePressCue } from "../cards/action-pressable";
 import { hoverFill } from "../hover-fill";
 import { HoverControl } from "../hover-control";
 import { BrandMark, DETAIL_CARD, DetailActionBar, DetailCard, detailGutter, detailScrollProps, outsideIndicator, ProjectIcon, requestInSection, StatusIcon, TagMark, TaskDetailCards, taskTokens, tildePath, type DetailNotice, type TaskTokens } from "../cards";
-import { LANE_STATUS, turnRunning, type LaneId, type TaskCard } from "../model";
+import { LANE_STATUS, rawAgentId, turnRunning, type LaneId, type TaskCard } from "../model";
 import { activeStopChildren } from "../actions/stop-targets";
 import { SheetFoot, SheetScrollRoom } from "../sheet-motion";
 import { useFirstPrompt } from "../data/first-prompt";
@@ -37,8 +37,7 @@ import { cardStrings } from "../cards/strings";
 import { parentOpensInPaseo } from "../model";
 import { useTitleUpdateState } from "../actions/title-update";
 
-type GroupKind = (typeof FILTER_GROUP_ORDER)[number];
-const GROUP_KINDS: readonly GroupKind[] = FILTER_GROUP_ORDER;
+type GroupKind = "host" | (typeof FILTER_GROUP_ORDER)[number];
 
 export interface DetailsSidebarProps {
   board: BoardController;
@@ -88,7 +87,11 @@ export function sameDetailsBoard(last: BoardController, next: BoardController): 
 
 /** The action bar's part of a card's details: what it can do now. */
 function detailActions(board: BoardController, card: TaskCard) {
-  const stopAvailable = !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
+  const stopAllowed = board.stop.canStop ? board.stop.canStop(card) : board.stop.available;
+  const stopAvailable = stopAllowed && !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
+  const unarchiveAllowed = board.unarchive.canUnarchive ? board.unarchive.canUnarchive(card) : board.unarchive.available;
+  const readAllowed = board.read.canRead ? board.read.canRead(card) : board.read.available;
+  const unreadAllowed = board.unread ? (board.unread.canUnread ? board.unread.canUnread(card) : true) : false;
   return {
     card,
     language: board.language,
@@ -99,10 +102,10 @@ function detailActions(board: BoardController, card: TaskCard) {
     submitQuestions: board.submitQuestions,
     questionDialog: board.questionDialog,
     onPermission: (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button),
-    unarchive: board.unarchive.available ? board.unarchive : null,
+    unarchive: unarchiveAllowed ? board.unarchive : null,
     archive: board.archive,
-    markRead: board.read.available ? board.read : null,
-    markUnread: board.unread ?? null,
+    markRead: readAllowed ? board.read : null,
+    markUnread: unreadAllowed ? board.unread ?? null : null,
   };
 }
 
@@ -255,6 +258,8 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
       key={props.tabs ? card.id : undefined}
       translationAgentId={card.subagent ? card.parent?.id : card.id}
       {...detailActions(board, card)}
+      boardHostId={board.hostId}
+      cardApi={board.apiForCard ? board.apiForCard(card) : board.paseo}
       searchQuery={board.params.query}
       theme={props.theme}
       touch={props.touch}
@@ -294,9 +299,14 @@ function SidebarCardMenu(props: { board: BoardController; card: TaskCard; theme:
   const callbacks = board.callbacks;
   const title = useTitleUpdateState(callbacks.titleUpdates, card.id);
   const children = activeStopChildren(card).length;
-  const canStop = (card.stoppable || children > 0) && !!callbacks.onStop;
-  return <CardContextMenu point={props.point} card={card} theme={props.theme} strings={cardStrings(board.language)} onClose={props.onClose} actions={{
-    autoTitle: callbacks.titleUpdates ? () => callbacks.titleUpdates?.start(card.id) : undefined,
+  const stopAllowed = board.stop.canStop ? board.stop.canStop(card) : board.stop.available;
+  const canStop = stopAllowed && (card.stoppable || children > 0) && !!callbacks.onStop;
+  const readAllowed = board.read.canRead ? board.read.canRead(card) : board.read.available;
+  const unreadAllowed = board.unread ? (board.unread.canUnread ? board.unread.canUnread(card) : true) : false;
+  const unarchiveAllowed = board.unarchive.canUnarchive ? board.unarchive.canUnarchive(card) : board.unarchive.available;
+  const canUpdate = callbacks.titleUpdates?.canUpdate ? callbacks.titleUpdates.canUpdate(card) : true;
+  return <CardContextMenu point={props.point} card={card} boardHostId={board.hostId} cardApi={board.apiForCard ? board.apiForCard(card) : board.paseo} canRename={canUpdate} theme={props.theme} strings={cardStrings(board.language)} onClose={props.onClose} actions={{
+    autoTitle: callbacks.titleUpdates && canUpdate ? () => callbacks.titleUpdates?.start(card.id) : undefined,
     autoTitlePending: title.state === "running" || board.callbacks.titleUpdates?.revealing().has(card.id),
     open: callbacks.onOpen && !card.subagent ? () => callbacks.onOpen?.(card.id) : undefined,
     openParent: callbacks.onOpen && parentOpensInPaseo(card) ? () => callbacks.onOpen?.(card.parent!.id) : undefined,
@@ -304,9 +314,9 @@ function SidebarCardMenu(props: { board: BoardController; card: TaskCard; theme:
     stop: canStop && board.stop.phase(card.id) !== "stopping" ? (withChildren) => callbacks.onStop?.(card, { withChildren, dialog: true }) : undefined,
     children: canStop && card.stoppable ? children : 0,
     childrenOnly: !card.stoppable,
-    read: !canStop && card.readable && callbacks.onRead && !board.read.pending(card.id) ? () => callbacks.onRead?.(card) : undefined,
-    unread: card.lane === "done" && !card.archived && !card.subagent && callbacks.onUnread && !board.unread?.pending(card.id) ? () => callbacks.onUnread?.(card) : undefined,
-    unarchive: card.archived === "agent" && callbacks.onUnarchive ? () => callbacks.onUnarchive?.(card.id) : undefined,
+    read: !canStop && readAllowed && card.readable && callbacks.onRead && !board.read.pending(card.id) ? () => callbacks.onRead?.(card) : undefined,
+    unread: card.lane === "done" && !card.archived && !card.subagent && unreadAllowed && callbacks.onUnread && !board.unread?.pending(card.id) ? () => callbacks.onUnread?.(card) : undefined,
+    unarchive: card.archived === "agent" && unarchiveAllowed && callbacks.onUnarchive ? () => callbacks.onUnarchive?.(card.id) : undefined,
     archive: card.lane === "done" && !card.archived && callbacks.onArchive && !board.archive.pending(card.id) ? () => callbacks.onArchive?.(card.id) : undefined,
     filters: callbacks.onFilter && callbacks.filterState ? { state: callbacks.filterState(card), select: (by) => callbacks.onFilter?.(card, by) } : undefined,
   }} />;
@@ -327,24 +337,30 @@ export function useDetailReads(board: BoardController, card: TaskCard | undefine
   const subagent = card?.subagent ? card : undefined;
   const agent = card && !card.subagent ? card : undefined;
   const shown = agent !== undefined;
-  const todo = useTodoSummary(board.paseo, agent?.id ?? "", shown && board.visible);
-  const firstPrompt = useFirstPrompt(board.paseo, agent?.id ?? "", shown);
+  const cardApi = card && board.apiForCard ? board.apiForCard(card) : board.paseo;
+  const agentRawId = agent ? rawAgentId(agent) : "";
+  const subagentRawId = subagent ? rawAgentId(subagent) : "";
+  const subagentParent = subagent?.parent && board.cardById ? board.cardById(subagent.parent.id) : undefined;
+  const subagentParentRawId = subagentParent ? rawAgentId(subagentParent) : (subagent?.parent?.id ?? "");
+  const todo = useTodoSummary(cardApi, agentRawId, shown && board.visible);
+  const firstPrompt = useFirstPrompt(cardApi, agentRawId, shown);
   const live = board.visible && agent !== undefined && turnRunning(agent) && agent.closed !== true;
-  const lastMessage = useLastMessage(board.paseo, agent?.id ?? "", agent ? lastMessageVersion(agent) : "", shown, live);
+  const lastMessage = useLastMessage(cardApi, agentRawId, agent ? lastMessageVersion(agent) : "", shown, live);
   const replyEpoch = lastMessage.prompt.state === "ready" ? lastMessage.prompt.position?.epoch : undefined;
-  const humanMessage = useLastHumanMessage(board.paseo, agent?.id ?? "", agent ? `${lastHumanMessageVersion(agent)}|${replyEpoch ?? ""}` : "", shown);
-  const sessionTokens = useSessionTokens(agent?.id ?? "", agent !== undefined && turnRunning(agent) && agent.closed !== true);
+  const humanMessage = useLastHumanMessage(cardApi, agentRawId, agent ? `${lastHumanMessageVersion(agent)}|${replyEpoch ?? ""}` : "", shown);
+  const sessionTokens = useSessionTokens(agentRawId, agent !== undefined && turnRunning(agent) && agent.closed !== true, agent?.hostId);
   const subagentReads = useSubagentTimeline(
     {
-      id: subagent?.id ?? "",
-      parentId: subagent?.parent?.id ?? "",
+      id: subagentRawId,
+      parentId: subagentParentRawId,
+      hostId: subagent?.hostId,
       running: subagent?.status === "running",
       version: subagent ? `${subagent.status}|${subagent.timing.updatedAt}` : "",
     },
     subagent !== undefined,
   );
   const asking = agent?.lane === "needs_input" && agent.permission?.kind === "question" ? agent.permission : null;
-  const questionRead = useQuestionContext(board.paseo, agent?.id ?? "", asking);
+  const questionRead = useQuestionContext(cardApi, agentRawId, asking);
   const questionContext = asking && detailsShowNote(questionRead.context, lastMessage.prompt) ? questionRead : null;
   return subagent ? { ...subagentReads, humanMessage: null, sessionTokens: null, questionContext: null, todo: null } : { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo };
 }
@@ -539,19 +555,32 @@ function GroupCard(props: { board: BoardController; options: ShownFilterOptions;
   const { board, options, tokens } = props;
   const strings = board.strings.sidebar;
   const scale = useTasksFontScale();
+  const hostOptions = options.hosts ?? [];
+  const showHost = hostOptions.length > 1 || (board.params.hostIds?.length ?? 0) > 0;
+  const kinds: readonly GroupKind[] = showHost ? ["host", ...FILTER_GROUP_ORDER] : FILTER_GROUP_ORDER;
   const [labelFits, setLabelFits] = useState<Partial<Record<GroupKind, { key: string; fits: boolean }>>>({});
   const reportFit = useCallback((id: GroupKind, key: string, fits: boolean) => {
     setLabelFits((previous) => previous[id]?.key === key && previous[id]?.fits === fits ? previous : { ...previous, [id]: { key, fits } });
   }, []);
-  // All four labels appear together, only after every current measurement fits.
-  const showLabels = GROUP_KINDS.every((id) => labelFits[id]?.key === `${strings.groups[id]}|${scale}` && labelFits[id]?.fits);
+  // All visible group labels appear together, only after every current measurement fits.
+  const showLabels = kinds.every((id) => labelFits[id]?.key === `${strings.groups[id]}|${scale}` && labelFits[id]?.fits);
   const [kind, setKind] = useState<GroupKind>("agent");
-  const [queries, setQueries] = useState<Record<GroupKind, string>>({ agent: "", project: "", workspace: "", label: "" });
+  const activeKind = kinds.includes(kind) ? kind : "agent";
+  const [queries, setQueries] = useState<Record<GroupKind, string>>({ host: "", agent: "", project: "", workspace: "", label: "" });
   const [searchFocused, setSearchFocused] = useState(false);
-  const query = queries[kind];
+  const query = queries[activeKind];
   const rows = useMemo<GroupRow[]>(() => {
     const byCount = (a: { count: number }, b: { count: number }) => b.count - a.count;
-    if (kind === "agent") {
+    if (activeKind === "host") {
+      return [...hostOptions]
+        .sort(byCount)
+        .map((option) => ({
+          ...pick(option),
+          lead: <Icon name={FILTER_ICONS.host} size={16} color={tokens.foregroundMuted} />,
+          toggle: () => board.setParams((params) => ({ ...params, hostIds: toggleItem(params.hostIds ?? [], option.id) })),
+        }));
+    }
+    if (activeKind === "agent") {
       return [...options.agents]
         .sort(byCount)
         .map((option) => ({
@@ -560,7 +589,7 @@ function GroupCard(props: { board: BoardController; options: ShownFilterOptions;
           toggle: () => board.setParams((params) => ({ ...params, providers: toggleItem(params.providers, option.id) })),
         }));
     }
-    if (kind === "label") {
+    if (activeKind === "label") {
       return [...options.labels]
         .sort(byCount)
         .map((option) => ({
@@ -569,12 +598,12 @@ function GroupCard(props: { board: BoardController; options: ShownFilterOptions;
           toggle: () => board.setParams((params) => ({ ...params, labels: toggleItem(params.labels, option.id) })),
         }));
     }
-    if (kind === "workspace") {
+    if (activeKind === "workspace") {
       return options.workspaceGroups
         .flatMap((group) =>
           group.items.map((item) => ({
             ...pick(item),
-            lead: group.projectId ? <ProjectIcon location={group} size={16} hostId={board.hostId} /> : <Initial name={item.label} tokens={tokens} />,
+            lead: group.projectId ? <ProjectIcon location={group} size={16} hostId={group.hostId ?? board.hostId} /> : <Initial name={item.label} tokens={tokens} />,
             iconFor: group.projectId && group.projectIcon === null ? group.projectId : undefined,
             detail: group.projectId ? group.projectName : undefined,
             toggle: () => board.setParams((params) => ({ ...params, workspaceIds: toggleItem(params.workspaceIds, item.id) })),
@@ -585,39 +614,39 @@ function GroupCard(props: { board: BoardController; options: ShownFilterOptions;
     return options.projects
       .map((project) => ({
         ...pick(project),
-        lead: <ProjectIcon location={project.group} size={16} hostId={board.hostId} />,
+        lead: <ProjectIcon location={project.group} size={16} hostId={project.group.hostId ?? board.hostId} />,
         iconFor: project.group.projectIcon === null ? project.id : undefined,
         detail: project.group.projectPath ? tildePath(project.group.projectPath, home) : undefined,
         toggle: () => board.setParams((params) => toggleProject(params, project)),
       }))
       .sort(byCount);
-  }, [kind, options, board, tokens, home]);
+  }, [activeKind, options, board, tokens, home]);
   const words = searchWords(query);
   const visibleRows = rows.filter((row) => matchesSearch([row.label, row.detail], words));
   useRequestProjectIcons([...new Set(rows.flatMap((row) => (row.iconFor ? [row.iconFor] : [])))], board.tasks.requestProjectIcon);
 
   return (
     <DetailCard tokens={tokens} style={{ flexShrink: 1, minHeight: 0, paddingTop: 12, paddingBottom: 8 }} testID="sidebar-groups">
-      <SegmentRow labels={strings.groups} kind={kind} onKind={setKind} showLabels={showLabels} onFit={reportFit} tokens={tokens} touch={props.touch} />
+      <SegmentRow kinds={kinds} labels={strings.groups} kind={activeKind} onKind={setKind} showLabels={showLabels} onFit={reportFit} tokens={tokens} touch={props.touch} />
       <View style={{ paddingHorizontal: 10, paddingBottom: 8 }}>
         <View testID="sidebar-groups-search" style={{ height: taskControlHeight(props.touch ? 36 : 28, scale), flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, borderColor: searchFocused ? props.theme.colors.foregroundMuted : props.theme.colors.border }}>
           <Icon name="Search" size={13} color={tokens.foregroundMuted} />
           <TextInput
             testID="sidebar-groups-search-input"
             value={query}
-            onChangeText={(value) => setQueries((previous) => ({ ...previous, [kind]: value }))}
+            onChangeText={(value) => setQueries((previous) => ({ ...previous, [activeKind]: value }))}
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setSearchFocused(false)}
             placeholder={board.strings.menuSearch.placeholder}
             placeholderTextColor={tokens.foregroundMuted}
-            accessibilityLabel={`${board.strings.searchButton} ${strings.groups[kind]}`}
+            accessibilityLabel={`${board.strings.searchButton} ${strings.groups[activeKind]}`}
             autoCorrect={false}
             autoCapitalize="none"
             returnKeyType="search"
             style={{ flex: 1, minWidth: 0, padding: 0, fontSize: Math.round(F.base * scale), color: tokens.foreground, ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null) }}
           />
           {query ? (
-            <HoverControl base={tokens.card.background} foreground={tokens.foreground} testID="sidebar-groups-search-clear" accessibilityRole="button" accessibilityLabel={board.strings.menuSearch.clear} {...tipProps(board.strings.menuSearch.clear)} hitSlop={6} style={{ width: 20, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center" }} onPress={() => setQueries((previous) => ({ ...previous, [kind]: "" }))}>
+            <HoverControl base={tokens.card.background} foreground={tokens.foreground} testID="sidebar-groups-search-clear" accessibilityRole="button" accessibilityLabel={board.strings.menuSearch.clear} {...tipProps(board.strings.menuSearch.clear)} hitSlop={6} style={{ width: 20, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center" }} onPress={() => setQueries((previous) => ({ ...previous, [activeKind]: "" }))}>
               <Icon name="X" size={13} color={tokens.foregroundMuted} />
             </HoverControl>
           ) : null}
@@ -656,6 +685,7 @@ const SEGMENT_ROW_PAD = 10;
  * this row and its tabs draw again, not the group list under it.
  */
 function SegmentRow(props: {
+  kinds: readonly GroupKind[];
   labels: Record<GroupKind, string>;
   kind: GroupKind;
   onKind(kind: GroupKind): void;
@@ -665,14 +695,15 @@ function SegmentRow(props: {
   touch: boolean;
 }) {
   const [rowWidth, setRowWidth] = useState<number | null>(null);
-  const width = rowWidth === null ? null : (rowWidth - 2 * SEGMENT_ROW_PAD - SEGMENT_GAP * (GROUP_KINDS.length - 1)) / GROUP_KINDS.length;
+  const count = props.kinds.length;
+  const width = rowWidth === null || count === 0 ? null : (rowWidth - 2 * SEGMENT_ROW_PAD - SEGMENT_GAP * (count - 1)) / count;
   return (
     <View
       testID="sidebar-group-tabs"
       onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)}
       style={{ flexDirection: "row", gap: SEGMENT_GAP, paddingHorizontal: SEGMENT_ROW_PAD, paddingBottom: 10 }}
     >
-      {GROUP_KINDS.map((id) => (
+      {props.kinds.map((id) => (
         <Segment key={id} id={id} icon={FILTER_ICONS[id]} label={props.labels[id]} width={width} showLabel={props.showLabels} onFit={props.onFit} on={props.kind === id} tokens={props.tokens} touch={props.touch} onPress={() => props.onKind(id)} />
       ))}
     </View>

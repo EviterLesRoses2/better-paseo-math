@@ -2,6 +2,7 @@ import { useHomeDirectory } from "../../state/home-directory";
 import React, { useCallback, useMemo, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { createDetailChrome, useDetailChrome, type DetailChrome, type DetailChromeState } from "./detail-chrome";
 import { Animated, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent, type TextStyle, type ViewStyle } from "react-native";
+import type { PaseoApi } from "@getpaseo/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useCodexProvider } from "../../state/provider-family";
@@ -182,7 +183,7 @@ export interface DetailCardsStrings {
   back(title: string): string;
   stopRun: string;
   openTab: string;
-  property: { project: string; parent: string; branch: string; cwd: string; pr: string; labels: string };
+  property: { host: string; project: string; parent: string; branch: string; cwd: string; pr: string; labels: string };
 }
 
 export interface DetailNotice {
@@ -197,6 +198,8 @@ export interface TaskDetailCardsProps extends TimeSource {
   searchQuery?: string;
   todo?: TodoSummary | null;
   card: TaskCard;
+  boardHostId?: string;
+  cardApi?: PaseoApi;
   theme: PluginTheme;
   language: TasksLanguage;
   strings: DetailCardsStrings;
@@ -1428,7 +1431,8 @@ function Properties(props: Inner) {
   const details = cardText.details;
   const location = card.location;
   const input = useInputCapabilities();
-  const canOpenFolder = Platform.OS === "web" && !props.touch && !input.touch;
+  const isRemoteHost = Boolean(card.hostId && props.boardHostId && card.hostId !== props.boardHostId);
+  const canOpenFolder = !isRemoteHost && Platform.OS === "web" && !props.touch && !input.touch;
   const revealPath = useRpc(revealPathRpc);
   const toast = useToast();
   const openFolder = async () => {
@@ -1453,7 +1457,22 @@ function Properties(props: Inner) {
     const notes: Note[] = [];
     if (location.projectName && location.workspaceName) notes.push({ text: location.workspaceName });
     if (kind) notes.push({ text: cardText.kind[kind] });
-    rows.push(<PropertyRow {...common} key="place" label={words.project} lead={<ProjectIcon location={location} size={16} />} value={placeName} strong hyphens lines={2} notes={notes} testID="detail-place" />);
+    rows.push(<PropertyRow {...common} key="place" label={words.project} lead={<ProjectIcon location={location} size={16} hostId={card.hostId ?? props.boardHostId} />} value={placeName} strong hyphens lines={2} notes={notes} testID="detail-place" />);
+  }
+
+  if (card.hostLabel) {
+    rows.push(
+      <PropertyRow
+        {...common}
+        key="host"
+        label={words.host}
+        icon="Server"
+        value={card.hostLabel}
+        lines={1}
+        copy={{ text: card.hostLabel, toast: "Copy host name", label: details.copyHost }}
+        testID="detail-host"
+      />,
+    );
   }
 
   if (location.branch) {
@@ -1725,7 +1744,7 @@ function PropertyRow(props: {
             ))}
           </View>
         ) : (
-          <Text numberOfLines={props.searchQuery ? undefined : props.lines} style={valueStyle} testID={props.testID ? `${props.testID}-value` : undefined}>
+          <Text numberOfLines={props.searchQuery ? undefined : props.lines} ellipsizeMode={props.lines === 1 ? "tail" : undefined} style={valueStyle} testID={props.testID ? `${props.testID}-value` : undefined}>
             {props.pre ? <Text style={{ fontSize: font, color: tokens.foregroundMuted, fontVariant: ["tabular-nums"] }}>{highlightText(`${props.pre}\u2002`, props.searchQuery ?? "", tokens.isDark)}</Text> : null}
             {highlightText(shown, props.searchQuery ?? "", tokens.isDark, props.icon === "GitBranch")}
           </Text>
@@ -1959,6 +1978,7 @@ function TimelineTextBody(props: Inner & {
   // Kept the same across renders: a new one would draw the prose again.
   const reveal = useRef({ revealPath, toast, words, language: props.language, cwd: props.card.location.cwd });
   reveal.current = { revealPath, toast, words, language: props.language, cwd: props.card.location.cwd };
+  const isRemoteHost = Boolean(props.card.hostId && props.boardHostId && props.card.hostId !== props.boardHostId);
   const onRevealPath = useCallback((path: string) => {
     const { revealPath: open, toast: notice, words: text, language, cwd } = reveal.current;
     const fail = (error: string) => notice.error(text.openLinkError(error));
@@ -1996,7 +2016,7 @@ function TimelineTextBody(props: Inner & {
   const text = props.translation?.active && props.translation.view?.status === "done" ? props.translation.view.result.translation : prompt.text;
   const lines = errorLines(text);
   const long = lines.length > PROMPT_LINES || text.length > 600;
-  const markdown = <MarkdownView text={text} codexDirectives={codex} streaming={streaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={onRevealPath} />;
+  const markdown = <MarkdownView text={text} codexDirectives={codex} streaming={streaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={isRemoteHost ? undefined : onRevealPath} />;
   return (
     <View style={{ paddingHorizontal: 6, paddingTop: 4 }}>
       <View style={props.translation?.active && props.translation.view && ["running", "settings-loading", "config-loading"].includes(props.translation.view.status) ? { opacity: 0.55 } : undefined}>

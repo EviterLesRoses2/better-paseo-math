@@ -29,7 +29,7 @@ export const tasksDismissErrorRpc = defineRpc({
 export const tasksCapabilitiesRpc = defineRpc({
   name: "tasks.capabilities",
   input: z.object({}),
-  output: z.object({ stop: z.boolean(), read: z.boolean().optional() }),
+  output: z.object({ stop: z.boolean(), read: z.boolean().optional(), hostId: z.string().optional() }),
 });
 
 export const tasksStopResultSchema = z.object({

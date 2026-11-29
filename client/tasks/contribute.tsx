@@ -2,7 +2,9 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
 import { settingsRpc } from "@getpaseo/plugin";
 import { TASKS_SETTINGS, tasksSettingsSchema } from "../../shared/tasks-settings";
+import { tasksCapabilitiesRpc } from "../../shared/tasks-rpc";
 import { titleLanguageRpc } from "../../shared/title-generation";
+import { ensureLocalHostBridge, localHostId, setLocalBridgeClient } from "./host-bridge";
 import { subscribeEnhancerPreferences } from "../preferences";
 import {
   setTasksBoardOpener,
@@ -52,6 +54,20 @@ const boardRoute = () => ({ screenId: TASKS_SCREEN_ID, params: encodeBoardParams
  */
 export function contributeTasks(client: PluginClientContext): () => void {
   let live = true;
+  setLocalBridgeClient(client);
+  void Promise.resolve()
+    .then(async () => {
+      const hostsApi = (client as PluginClientContext & { paseo?: { hosts?: { list?: () => Promise<{ self?: { serverId?: string } }> } } }).paseo?.hosts;
+      if (typeof hostsApi?.list === "function") {
+        const directory = await hostsApi.list().catch(() => null);
+        if (directory?.self?.serverId) return directory.self.serverId;
+      }
+      return null;
+    })
+    .then((hostId) => {
+      if (live && hostId) ensureLocalHostBridge(hostId);
+    })
+    .catch(() => undefined);
   // The board's code comes in a chunk (`chunk/entry.ts`): here at once in a
   // checkout, or after a reconnect; otherwise fetched when someone opens the
   // board, or after startup for the sidebar row. Its data layer reads from
@@ -72,6 +88,15 @@ export function contributeTasks(client: PluginClientContext): () => void {
   syncLanguage();
 
   const registerBoard = () => {
+    if (!localHostId() && typeof client.rpc === "function") {
+      void Promise.resolve(client.rpc(tasksCapabilitiesRpc, {}))
+        .then((capabilities) => {
+          if (live && capabilities && typeof capabilities.hostId === "string") {
+            ensureLocalHostBridge(capabilities.hostId);
+          }
+        })
+        .catch(() => undefined);
+    }
     const titles = BOARD_STRINGS[language];
     const cleanups = [
       bindTasksShortcut(deviceTasksStore, () => {
@@ -175,6 +200,7 @@ export function contributeTasks(client: PluginClientContext): () => void {
 
   return () => {
     live = false;
+    setLocalBridgeClient(null);
     unsubscribeEnabled();
     unsubscribeLanguage();
     unsubscribePreferences();

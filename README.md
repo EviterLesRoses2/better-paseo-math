@@ -7,6 +7,7 @@ Better Paseo Math is an independent fork of [Better Paseo by RoundRedDot](https:
 - **LaTeX & Markdown tables**: Inline math (`$...$` and `\(...\)`) in prose and table cells, display math (`$$...$$`, `\[...\]`, fenced `math`), local daemon MathJax rendering with source toggle, and `<br>` / `<br/>` / `<br />` multi-line rendering inside Markdown tables with accurate per-line column widths.
 - **Edit sent messages & overwrite turns**: Use **Edit last sent message** in the Command Center to resend the latest prompt or restore it to the composer. Uses Paseo's native rewind when supported by the provider. Other providers create a replacement branch in the same workspace with prior context and can archive the superseded chat.
 - **Fork conversations**: Fork from an assistant reply, the Command Center, or `/fork`, preserving history up to the selected point.
+- **Unified multi-host Tasks board**: When multiple Paseo hosts are online, tasks from all online hosts aggregate into a single unified Tasks board and sidebar count by default, with a Host filter in the filter bar, filter sheet, details sidebar, and card context menu (hidden in single-host mode). Task cards show a truncated Host badge to the right of the model pill by default (keeping the Folder pill opt-in) and degrade gracefully when remote hosts do not have the plugin installed.
 - **Unified Sidechat**: Full multi-provider Sidechat adapted from [Norman-else/paseo-better-sidechat](https://github.com/Norman-else/paseo-better-sidechat) (`284f9e00`), styled with Better Paseo Math's theme tokens, fonts, `MarkdownView` + MathJax renderer, tool/reasoning/todo/notice cards, and a unified **Sidechat** settings tab.
 - **Antigravity adaptation**: Live thinking summary previews in Standard timeline work cards (toggleable in settings), native `TaskList` checklists for `update_steps` and ACP `plan`, and unified recognition/folding for Antigravity tools and MCP calls.
 
@@ -16,10 +17,10 @@ Main-chat prompts with attachments or incomplete attachment information use Pase
 
 ## Installation
 
-The daemon host needs Paseo 0.14.0 or later (0.16.0+ for Sidechat panels and composer integration), Node.js 22 or later, and npm. To install release `v1.1.3` directly from GitHub:
+The daemon host needs Paseo 0.14.0 or later (0.16.0+ for Sidechat panels and composer integration), Node.js 22 or later, and npm. To install release `v1.2.0` directly from GitHub:
 
 ```sh
-paseo plugin add git:EviterLesRoses2/better-paseo-math --ref v1.1.3
+paseo plugin add git:EviterLesRoses2/better-paseo-math --ref v1.2.0
 ```
 
 Keep the plugin's Markdown rendering enabled. Disable Better Paseo, Math Renderer Plus, or standalone Better Sidechat before enabling this plugin to avoid conflicting reply renderers or duplicate `/btw` commands.

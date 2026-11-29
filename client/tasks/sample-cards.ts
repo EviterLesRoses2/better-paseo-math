@@ -42,6 +42,8 @@ function allSamples(now: number): TaskCard[] {
     lastTurnEndedAt: ago(2 * minute),
   };
   const base = {
+    hostId: "srv_macbook",
+    hostLabel: "MacBook Pro",
     provider: "claude",
     providerLabel: "Claude",
     providerMark: "lobe:claude",
@@ -113,6 +115,8 @@ function allSamples(now: number): TaskCard[] {
     {
       ...base,
       id: "sample-running",
+      hostId: "srv_macmini",
+      hostLabel: "Mac mini",
       title: "Port the status ring to React Native",
       lane: "running",
       status: "running",
@@ -162,6 +166,8 @@ function allSamples(now: number): TaskCard[] {
     {
       ...base,
       id: "sample-done",
+      hostId: "srv_macmini",
+      hostLabel: "Mac mini",
       title: "Bump the plugin SDK to 0.12",
       lane: "done",
       status: "done",

@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createFirstPromptStore, type FirstPrompt } from "./first-prompt";
 import { createLastMessageStore, type LastMessage } from "./last-message";
+import { getHostBridge, localHostId } from "../host-bridge";
 
 /**
  * A provider subagent's prompt and latest reply, for its details. `PaseoApi`
@@ -26,16 +27,30 @@ export function setSubagentTimelineLoader(next: SubagentTimelineLoader | null): 
 /** How often a running subagent's latest reply is read again while its details show. */
 const POLL_MS = 15_000;
 
-/** Each subagent's parent, which the daemon's request names with it. */
+/** Each subagent's parent, host and raw id, keyed by `subagentCacheKey`. */
 const parents = new Map<string, string>();
+const hostIds = new Map<string, string | undefined>();
+const rawIds = new Map<string, string>();
+
+export function subagentCacheKey(subagentId: string, hostId?: string): string {
+  return hostId ? `${hostId}\0${subagentId}` : subagentId;
+}
+
+function resolveLoader(hostId?: string): SubagentTimelineLoader | null {
+  const bridge = hostId ? getHostBridge(hostId) : null;
+  if (bridge) return (input) => bridge.subagentTimeline(input);
+  if (!hostId || localHostId() === null || hostId === localHostId()) return loader;
+  return null;
+}
 
 const api = {
   agents: {
-    ref: (subagentId: string) => ({
+    ref: (cacheKey: string) => ({
       timeline: {
         refetch(options: { direction?: string; limit?: number }) {
-          const parentAgentId = parents.get(subagentId);
-          const load = loader;
+          const parentAgentId = parents.get(cacheKey);
+          const subagentId = rawIds.get(cacheKey) ?? cacheKey;
+          const load = resolveLoader(hostIds.get(cacheKey));
           if (!load || !parentAgentId) return Promise.reject(new Error("No subagent timeline loader."));
           return load({ parentAgentId, subagentId, direction: options.direction === "tail" ? "tail" : "after", limit: options.limit ?? 40 }).then((page) => ({
             entries: page.rows.map(({ timestamp, ...item }) => ({ timestamp, item })),
@@ -53,9 +68,12 @@ const messages = createLastMessageStore(api);
 export { prompts as subagentFirstPrompts };
 
 /** Search and details share the first-message cache; a subagent always names its own parent. */
-export function requestSubagentFirstPrompt(subagentId: string, parentAgentId: string, canRead?: () => boolean, owner?: object): Promise<void> {
-  parents.set(subagentId, parentAgentId);
-  return prompts.request(subagentId, canRead, owner);
+export function requestSubagentFirstPrompt(subagentId: string, parentAgentId: string, canRead?: () => boolean, owner?: object, hostId?: string): Promise<void> {
+  const key = subagentCacheKey(subagentId, hostId);
+  parents.set(key, parentAgentId);
+  hostIds.set(key, hostId);
+  rawIds.set(key, subagentId);
+  return prompts.request(key, canRead, owner);
 }
 
 /**
@@ -64,29 +82,34 @@ export function requestSubagentFirstPrompt(subagentId: string, parentAgentId: st
  * last update moves.
  */
 export function useSubagentTimeline(
-  subagent: { id: string; parentId: string; running: boolean; version: string },
+  subagent: { id: string; parentId: string; running: boolean; version: string; hostId?: string },
   auto: boolean,
 ): { firstPrompt: { prompt: FirstPrompt; load(): void }; lastMessage: { prompt: LastMessage; load(): void } } {
-  const { id, parentId, running } = subagent;
-  if (id && parentId) parents.set(id, parentId);
-  const prompt = useSyncExternalStore(prompts.subscribe, () => prompts.readForDetails(id), () => prompts.readForDetails(id));
-  useEffect(() => { if (auto && id) prompts.retain(id); }, [id, auto]);
-  const message = useSyncExternalStore(messages.subscribe, () => messages.read(id), () => messages.read(id));
+  const { id, parentId, running, hostId } = subagent;
+  const key = id ? subagentCacheKey(id, hostId) : "";
+  if (key && parentId) {
+    parents.set(key, parentId);
+    hostIds.set(key, hostId);
+    rawIds.set(key, id);
+  }
+  const prompt = useSyncExternalStore(prompts.subscribe, () => prompts.readForDetails(key), () => prompts.readForDetails(key));
+  useEffect(() => { if (auto && key) prompts.retain(key); }, [key, auto]);
+  const message = useSyncExternalStore(messages.subscribe, () => messages.read(key), () => messages.read(key));
   const [tick, setTick] = useState(0);
   const version = `${subagent.version}|${tick}`;
   useEffect(() => {
-    if (auto && id) prompts.request(id);
-  }, [id, auto]);
+    if (auto && key) prompts.request(key);
+  }, [key, auto]);
   useEffect(() => {
-    if (auto && id) messages.request(id, version);
-  }, [id, auto, version]);
+    if (auto && key) messages.request(key, version);
+  }, [key, auto, version]);
   useEffect(() => {
-    if (!auto || !running || !id) return;
+    if (!auto || !running || !key) return;
     const timer = setInterval(() => setTick((was) => was + 1), POLL_MS);
     return () => clearInterval(timer);
-  }, [id, auto, running]);
+  }, [key, auto, running]);
   return {
-    firstPrompt: { prompt, load: () => prompts.request(id) },
-    lastMessage: { prompt: message, load: () => messages.request(id, version) },
+    firstPrompt: { prompt, load: () => prompts.request(key) },
+    lastMessage: { prompt: message, load: () => messages.request(key, version) },
   };
 }

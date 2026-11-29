@@ -108,13 +108,17 @@ vi.mock("../../client/tasks/data", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../client/tasks/data")>();
   const { sampleCards } = await import("../../client/tasks/sample-cards");
   const { LANE_ORDER } = await import("../../client/tasks/model");
-  const cards = sampleCards(Date.parse("2026-10-20T12:00:00Z"));
+  const cards = sampleCards(Date.parse("2026-10-20T12:00:00Z")).map((card) => ({
+    ...card,
+    hostId: "host-1",
+    hostLabel: "Local",
+  }));
   const lanes = Object.fromEntries(LANE_ORDER.map((id) => [id, { id, cards: cards.filter((card) => card.lane === id), hasMore: id === "done", loading: false }]));
   const handle = {
     lanes,
     counts: { needsInput: 1, running: 2, review: 2, done: 1 },
     byId: new Map(cards.map((card) => [card.id, card])),
-    workspaces: [{ id: "wks_sample", name: "tasks-board", projectId: "prj_sample", projectName: "better-paseo" }],
+    workspaces: [{ id: "wks_sample", name: "tasks-board", projectId: "prj_sample", projectName: "better-paseo", hostId: "host-1", hostLabel: "Local" }],
     providers: [
       { id: "claude", label: "Claude" },
       { id: "codex", label: "Codex" },
@@ -452,6 +456,7 @@ beforeEach(() => {
   host.rowRenders = 0;
   host.laneRowRenders = {};
   host.liveTasks = null;
+  globalThis.sessionStorage?.clear?.();
   resetBoardSessions();
   resetNewCards();
   resetSidebarPreference();

@@ -1,5 +1,5 @@
 import { useHomeDirectory } from "../../state/home-directory";
-import React, { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
@@ -7,17 +7,20 @@ import { usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { TASKS_SETTINGS, effectiveCard, type SidebarCount, type TasksSettings } from "../../../shared/tasks-settings";
 import { StatusIcon, useTaskTokens } from "../cards";
-import { useTaskCounts, type CountScope } from "../data";
+import { type CountScope } from "../data";
+import { stripHostScopePrefix, useMultiHostTaskCounts } from "../data/multi-host";
 import { firstPromptStoreFor } from "../data/first-prompt";
-import { subagentFirstPrompts } from "../data/subagent-timeline";
+import { subagentCacheKey, subagentFirstPrompts } from "../data/subagent-timeline";
 import { conversationSearchFor } from "../data/search-conversations";
 import { useDeviceSettingsReport, useDeviceTasksPreferences } from "../device-preferences";
-import { LANE_STATUS, type TaskCard } from "../model";
+import { ensureLocalHostBridge, getHostBridge } from "../host-bridge";
+import { useOnlineHosts, type OnlineHostsState } from "../hosts";
+import { LANE_STATUS, rawAgentId, type TaskCard } from "../model";
 import { HOST_FONT, TaskText as Text, TasksTypography } from "../typography";
 import { useTasksLanguage } from "../i18n";
 import { useTasksSettings } from "./enabled";
 import { sidebarCountParts, sidebarCountText, type SidebarCountPart } from "./navigation";
-import { encodeBoardParams, lastBoardParams, rememberBoardParams, rememberBoardRoute, requestBoardClear, requestBoardOpen, resolveBoardParams, subscribeBoardParams } from "./params";
+import { UNIFIED_SESSION_KEY, encodeBoardParams, lastBoardParams, rememberBoardParams, rememberBoardRoute, requestBoardClear, requestBoardOpen, resolveBoardParams, subscribeBoardParams } from "./params";
 import { useBoardIntent } from "./prefetch";
 import { BOARD_STRINGS } from "./strings";
 import { loadMark } from "../../debug/load-marks";
@@ -45,6 +48,9 @@ const SCREEN_ID = "tasks";
  */
 export function TasksSidebarEntry(props: PluginSidebarItemProps & { placeholder?: ReactNode }) {
   useDeviceSettingsReport();
+  useEffect(() => {
+    ensureLocalHostBridge(props.host.id);
+  }, [props.host.id]);
   const settings = useTasksSettings(props.host.id);
   const language = useTasksLanguage();
   if (!settings) return props.placeholder ?? null;
@@ -61,7 +67,14 @@ export function TasksSidebarEntry(props: PluginSidebarItemProps & { placeholder?
  * row takes no hover or press-in handler of its own.
  */
 function TasksRow(props: PluginSidebarItemProps & { label: string; trailing?: ReactNode }) {
-  const intent = useBoardIntent(usePaseo());
+  const paseo = usePaseo();
+  const hosts = useOnlineHosts({ id: props.host.id, label: props.host.label ?? props.host.id }, paseo);
+  const sessionKey = hosts.online.length > 1 ? UNIFIED_SESSION_KEY : props.host.id;
+  const extraApis = useMemo(
+    () => hosts.others.map((host) => host.api).filter((api): api is PaseoApi => api !== null),
+    [hosts.others],
+  );
+  const intent = useBoardIntent(paseo, extraApis);
   return (
     <View {...intent}>
       <SidebarRow
@@ -69,7 +82,7 @@ function TasksRow(props: PluginSidebarItemProps & { label: string; trailing?: Re
         label={props.label}
         active={props.currentScreen?.screenId === SCREEN_ID}
         trailing={props.trailing}
-        onPress={() => props.openScreen({ screenId: SCREEN_ID, params: encodeBoardParams(lastBoardParams(props.host.id)) })}
+        onPress={() => props.openScreen({ screenId: SCREEN_ID, params: encodeBoardParams(lastBoardParams(sessionKey)) })}
       />
     </View>
   );
@@ -80,59 +93,124 @@ function TasksRow(props: PluginSidebarItemProps & { label: string; trailing?: Re
  * last, and this device's hidden subtasks. A search counts the first
  * prompts loaded already, and follows them as they land.
  */
-function useBoardCountScope(paseo: PaseoApi, hostId: string, settings: TasksSettings): CountScope {
+function useBoardCountScope(paseo: PaseoApi, hosts: OnlineHostsState, sessionKey: string, settings: TasksSettings): CountScope {
   const home = useHomeDirectory();
-  const params = useSyncExternalStore(subscribeBoardParams, () => lastBoardParams(hostId), () => lastBoardParams(hostId));
+  const params = useSyncExternalStore(subscribeBoardParams, () => lastBoardParams(sessionKey), () => lastBoardParams(sessionKey));
   const shared = useSettings(TASKS_SETTINGS);
   const device = useDeviceTasksPreferences(shared.status === "ready" ? shared.values : null);
   const board = device.settings?.board ?? settings.board;
   const searching = params.query.trim() !== "";
-  const prompts = firstPromptStoreFor(paseo);
-  const conversations = conversationSearchFor(paseo);
-  const conversationVersion = useSyncExternalStore(conversations.subscribe, conversations.version, conversations.version);
+  const primaryPrompts = firstPromptStoreFor(paseo);
+  const primaryConversations = conversationSearchFor(paseo);
+  const hostApis = useMemo(() => {
+    const map = new Map<string, PaseoApi>();
+    hosts.online.forEach((host) => {
+      if (host.api) map.set(host.serverId, host.api);
+    });
+    return map;
+  }, [hosts.online]);
+  const subscribeConversations = useMemo(() => (listener: () => void) => {
+    const cleanups: Array<() => void> = [];
+    const apis = new Set<PaseoApi>([paseo, ...hostApis.values()]);
+    apis.forEach((api) => cleanups.push(conversationSearchFor(api).subscribe(listener)));
+    return () => {
+      cleanups.forEach((cleanup) => cleanup());
+    };
+  }, [paseo, hostApis]);
+  const conversationsSnapshot = () => {
+    const parts: number[] = [];
+    const apis = new Set<PaseoApi>([paseo, ...hostApis.values()]);
+    apis.forEach((api) => parts.push(conversationSearchFor(api).version()));
+    return parts.join(":");
+  };
+  const conversationVersion = useSyncExternalStore(subscribeConversations, conversationsSnapshot, conversationsSnapshot);
   const subscribePrompts = useMemo(() => (listener: () => void) => {
     if (!searching) return () => {};
-    const own = prompts.subscribe(listener);
-    const subs = subagentFirstPrompts.subscribe(listener);
-    return () => { own(); subs(); };
-  }, [prompts, searching]);
-  const promptsSnapshot = () => (searching ? `${prompts.version()}:${subagentFirstPrompts.version()}` : "");
+    const cleanups: Array<() => void> = [];
+    const apis = new Set<PaseoApi>([paseo, ...hostApis.values()]);
+    apis.forEach((api) => cleanups.push(firstPromptStoreFor(api).subscribe(listener)));
+    cleanups.push(subagentFirstPrompts.subscribe(listener));
+    return () => { cleanups.forEach((cleanup) => cleanup()); };
+  }, [paseo, hostApis, searching]);
+  const promptsSnapshot = () => {
+    if (!searching) return "";
+    const parts: number[] = [];
+    const apis = new Set<PaseoApi>([paseo, ...hostApis.values()]);
+    apis.forEach((api) => parts.push(firstPromptStoreFor(api).version()));
+    return `${parts.join(":")}:${subagentFirstPrompts.version()}`;
+  };
   const promptsVersion = useSyncExternalStore(subscribePrompts, promptsSnapshot, promptsSnapshot);
   // A new scope (`promptsVersion` included) counts again.
   return useMemo(() => {
     const { filters } = resolveBoardParams(params, { hideSubtasks: board.hideSubtasks, doneWindow: board.doneWindow });
     if (!searching) return { filters, home };
+    const normalizedQuery = params.query.trim().toLowerCase();
+    const primaryHostId = hosts.primary.serverId;
     const firstMessage = (card: TaskCard) => {
-      if (conversations.query() === params.query.trim().toLowerCase()) return conversations.messages().get(card.id);
-      const prompt = (card.subagent ? subagentFirstPrompts : prompts).read(card.id);
+      const targetHostId = card.hostId ?? primaryHostId;
+      const targetApi = card.hostId ? (hostApis.get(card.hostId) ?? paseo) : paseo;
+      const targetId = rawAgentId(card);
+      if (primaryConversations.query() === normalizedQuery) {
+        const hit = primaryConversations.messages().get(card.id);
+        if (hit !== undefined) return hit;
+      }
+      const hostConversations = targetApi === paseo ? primaryConversations : conversationSearchFor(targetApi);
+      if (hostConversations.query() === normalizedQuery) {
+        const hit = hostConversations.messages().get(card.id) ?? hostConversations.messages().get(targetId);
+        if (hit !== undefined) return hit;
+      }
+      if (card.subagent) {
+        const keyed = subagentFirstPrompts.read(subagentCacheKey(targetId, targetHostId));
+        if (keyed.state === "ready") return keyed.text;
+        const fallback = subagentFirstPrompts.read(targetId);
+        return fallback.state === "ready" ? fallback.text : undefined;
+      }
+      const prompt = (targetApi === paseo ? primaryPrompts : firstPromptStoreFor(targetApi)).read(targetId);
       return prompt.state === "ready" ? prompt.text : undefined;
     };
     return { filters, firstMessage, home };
-  }, [params, board.hideSubtasks, board.doneWindow, searching, prompts, promptsVersion, conversations, conversationVersion, home]);
+  }, [params, board.hideSubtasks, board.doneWindow, searching, primaryPrompts, primaryConversations, promptsVersion, conversationVersion, hostApis, hosts.primary.serverId, paseo, home]);
 }
 
 /** Needs input, running and review, in the board's lane order, as the board's filters leave them; needs input in the warning colour. */
 function CountedTasksRow(props: PluginSidebarItemProps & { label: string; mode: Exclude<SidebarCount, "none">; settings: TasksSettings }) {
   const paseo = usePaseo();
-  const scope = useBoardCountScope(paseo, props.host.id, props.settings);
-  const counts = useTaskCounts(paseo, props.mode === "all", scope, true);
+  const hosts = useOnlineHosts({ id: props.host.id, label: props.host.label ?? props.host.id }, paseo);
+  const sessionKey = hosts.online.length > 1 ? UNIFIED_SESSION_KEY : props.host.id;
+  const scope = useBoardCountScope(paseo, hosts, sessionKey, props.settings);
+  const counts = useMultiHostTaskCounts(hosts, props.mode === "all", scope, true);
   const dialog = useMemo(() => createQuestionDialogStore(), [paseo]);
   const loadAvailability = useRpc(tasksAvailabilityRpc);
   useSyncExternalStore(dialog.subscribe, () => dialog.get()?.key, () => dialog.get()?.key);
   const latestCards = useRef(counts.questions ?? []);
   latestCards.current = counts.questions ?? [];
   const cards = latestCards.current.filter((card) => !dialog.isSubmitted(card));
-  const submit = async (state: NonNullable<ReturnType<typeof dialog.get>>) => submitQuestion(paseo, state, language,
-    (id) => latestCards.current.find((card) => card.id === id), async (id) => {
+  const apiForCard = (card: TaskCard) => (card.hostId ? hosts.online.find((host) => host.serverId === card.hostId)?.api : null) ?? paseo;
+  const language = useTasksLanguage();
+  const submit = async (state: NonNullable<ReturnType<typeof dialog.get>>) => submitQuestion(
+    paseo,
+    state,
+    language,
+    (id) => latestCards.current.find((card) => card.id === id),
+    async (id) => {
+      const targetCard = latestCards.current.find((card) => card.id === id);
+      const targetHostId = targetCard?.hostId ?? props.host.id;
+      const rawId = targetCard ? rawAgentId(targetCard) : id;
+      const isRemote = targetHostId !== props.host.id;
+      const bridge = isRemote ? getHostBridge(targetHostId) : null;
+      if (isRemote && !bridge) return undefined;
       try {
-        const result = await loadAvailability({ agentIds: [id] });
-        return result.entries.find((entry) => entry.agentId === id)?.availability.blocked.permission;
+        const result = bridge
+          ? await bridge.availability({ agentIds: [rawId] })
+          : await loadAvailability({ agentIds: [rawId] });
+        return result.entries.find((entry) => entry.agentId === rawId)?.availability.blocked.permission;
       } catch {
         return unavailableTask({ code: "host_unavailable", detail: null }).issue!;
       }
-    });
+    },
+    apiForCard,
+  );
   if (counts.ready) loadMark("counts.ready");
-  const language = useTasksLanguage();
   const parts = sidebarCountParts(counts, counts.ready ? props.mode : "none");
   const hidden = counts.ready ? (counts.hidden ?? []).filter((card) => props.mode === "all" || card.lane === "needs_input") : [];
   const countsAnchor = useRef<View>(null);
@@ -153,15 +231,15 @@ function CountedTasksRow(props: PluginSidebarItemProps & { label: string; mode: 
       <TasksTypography theme={props.theme}>
         <View ref={countsAnchor} testID="sidebar-counts-area" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, marginVertical: -6, paddingLeft: 16, marginLeft: -16, paddingRight: 8, marginRight: -8 }}>
           {hidden.length > 0 ? <HiddenCount tasks={hidden} theme={props.theme} language={language} fields={effectiveCard(props.settings, props.layout.compact)} compact={props.layout.compact} hostId={props.host.id} clearLabel={BOARD_STRINGS[language].clearFilters} onClearFilters={() => {
-            const cleared = clearedParams(lastBoardParams(props.host.id));
+            const cleared = clearedParams(lastBoardParams(sessionKey));
             // The store keeps the sidebar's own counts honest; an open board cannot
             // take new props, so it applies the request itself.
-            rememberBoardParams(props.host.id, cleared);
-            requestBoardClear(props.host.id);
+            rememberBoardParams(sessionKey, cleared);
+            requestBoardClear(sessionKey);
             if (props.currentScreen?.screenId !== SCREEN_ID) {
               const route = encodeBoardParams(cleared);
               // A newly mounted board restores this route before reading the session.
-              rememberBoardRoute(props.host.id, route, cleared);
+              rememberBoardRoute(sessionKey, route, cleared);
               props.openScreen({ screenId: SCREEN_ID, params: route });
             }
           }} /> : null}
@@ -171,11 +249,15 @@ function CountedTasksRow(props: PluginSidebarItemProps & { label: string; mode: 
         </View>
       </TasksTypography>
     ) : undefined;
-  return <><TasksRow {...props} trailing={trailing} /><TaskQuestionDialog store={dialog} paseo={paseo} cardById={(id) => latestCards.current.find((card) => card.id === id)} submit={submit} cards={cards} compact={props.layout.compact} theme={props.theme} language={language} onOpen={(id) => {
+  return <><TasksRow {...props} trailing={trailing} /><TaskQuestionDialog store={dialog} paseo={paseo} apiForCard={apiForCard} cardById={(id) => latestCards.current.find((card) => card.id === id)} submit={submit} cards={cards} compact={props.layout.compact} theme={props.theme} language={language} onOpen={(id) => {
     const card = latestCards.current.find((item) => item.id === id);
-    const token = requestBoardOpen(props.host.id, card?.subagent ? card.parent?.id ?? id : id);
+    const targetHostId = card?.hostId;
+    const rawTargetId = card?.subagent
+      ? (targetHostId ? stripHostScopePrefix(card.parent?.id ?? id, targetHostId) : card.parent?.id ?? id)
+      : (card ? rawAgentId(card) : stripHostScopePrefix(id, props.host.id));
+    const token = requestBoardOpen(props.host.id, rawTargetId, targetHostId);
     dialog.close();
-    props.openScreen({ screenId: SCREEN_ID, params: { ...encodeBoardParams(lastBoardParams(props.host.id)), openRequest: token } });
+    props.openScreen({ screenId: SCREEN_ID, params: { ...encodeBoardParams(lastBoardParams(sessionKey)), openRequest: token } });
   }} /></>;
 }
 

@@ -237,7 +237,7 @@ describe("scheduled task card: surface", () => {
 });
 
 /** Every row below the title switched off, as a user can: no pills, no timer. */
-const BARE = { ...CARD_PRESETS.standard.fields, provider: false, model: false, thinking: false, branch: false, folder: false, labels: false, timer: false, subtasks: false, labelLimit: CARD_PRESETS.standard.labelLimit } as TaskCardViewProps["fields"];
+const BARE = { ...CARD_PRESETS.standard.fields, provider: false, model: false, thinking: false, host: false, branch: false, folder: false, labels: false, timer: false, subtasks: false, labelLimit: CARD_PRESETS.standard.labelLimit } as TaskCardViewProps["fields"];
 
 describe("scheduled task card: where the notches land", () => {
   const find = () => renderer!.root.find((node) => typeof node.type === "string" && String(node.props.testID).startsWith("task-card-sample-"));

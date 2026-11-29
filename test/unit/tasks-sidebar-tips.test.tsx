@@ -263,7 +263,7 @@ describe("sidebar action tips", () => {
     expect(host(root, "detail-title").children.join("")).toBe("Generated title extended");
   });
   it("opens the selected subtask's card menu without navigating", async () => {
-    const cards = previewSampleCards(NOW);
+    const cards = previewSampleCards(NOW).map(({ hostId: _hostId, hostLabel: _hostLabel, ...rest }) => rest);
     const parent = cards.find((card) => card.id === "sample-running")!;
     const child = cards.find((card) => card.id === "sample-child-1")!;
     const lanes = Object.fromEntries(LANE_ORDER.map((id) => [id, { id, cards: cards.filter((card) => card.lane === id) }]));
@@ -453,7 +453,7 @@ describe("sidebar action tips", () => {
   });
 
   it.each(["zh", "en"] as const)("covers statistics, icon-only tabs and group filters in %s", async (language) => {
-    const cards = previewSampleCards(NOW);
+    const cards = previewSampleCards(NOW).map(({ hostId: _hostId, hostLabel: _hostLabel, ...rest }) => rest);
     const lanes = Object.fromEntries(LANE_ORDER.map((id) => [id, { id, cards: cards.filter((card) => card.lane === id) }]));
     const board = {
       language, strings: BOARD_STRINGS[language], params: EMPTY_PARAMS, defaults: { hideSubtasks: false, doneWindow: "24h" },

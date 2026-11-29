@@ -111,6 +111,7 @@ const ICONS: Record<SearchField, PluginIcon> = {
   conversation: "MessagesSquare",
   pr: "GitPullRequest",
   label: "Tag",
+  host: "Server",
   branch: "GitBranch",
   folder: "Folder",
   project: "FolderKanban",

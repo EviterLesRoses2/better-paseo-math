@@ -26,13 +26,17 @@ import { resolveTasksLanguage } from "../i18n";
 import { fallbackLabelColor } from "../label-colors";
 import { subagentModel, subagentType } from "../subagent-type";
 import { matchesTaskSearch } from "./search";
-import { LANE_ORDER, isHistoryLane, settledAt, type BoardCounts, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskChild, type TaskLabel, type TaskTiming, type TaskUsage } from "../model";
+import { LANE_ORDER, isHistoryLane, rawAgentId, settledAt, type BoardCounts, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskChild, type TaskLabel, type TaskTiming, type TaskUsage } from "../model";
+import { getHostBridge, localHostId, subscribeHostBridge } from "../host-bridge";
 
 export interface WorkspaceOption {
   id: string;
   name: string;
   projectId: string;
   projectName: string;
+  hostId?: string;
+  hostLabel?: string;
+  rawProjectId?: string;
   /** The project's key and loaded icon, so a filter row draws the same icon as the project's cards. */
   projectKey?: string | null;
   projectIcon?: string | null;
@@ -86,6 +90,7 @@ export interface TasksSnapshot {
   workspaces: WorkspaceOption[];
   providers: { id: string; label: string }[];
   labels: TaskLabel[];
+  hosts?: { id: string; label: string }[];
   /** False until the first active snapshot arrives. */
   ready: boolean;
   error: string | null;
@@ -95,6 +100,7 @@ export interface TasksSnapshot {
 export type TasksRefreshResult = "done" | "failed" | "superseded";
 
 export interface TasksHandle extends TasksSnapshot {
+  apiForHost?(hostId: string): PaseoApi | null;
   historyBlocked?: boolean;
   historyError?: string | null;
   clearHistoryError?(): void;
@@ -118,7 +124,7 @@ export interface TasksHandle extends TasksSnapshot {
   /** Read the server's unread marks again, as after a Mark unread. */
   refreshUnreads(): void;
   /** Fetch the icon for a visible card's project. */
-  requestProjectIcon(projectId: string): void;
+  requestProjectIcon(projectId: string, hostId?: string): void;
 }
 
 type AgentPlacement = PaseoAgentListResult["entries"][number]["project"] | null;
@@ -1114,9 +1120,10 @@ interface WarmHold {
   historyScan: boolean;
 }
 
-interface TaskStore {
+export interface TaskStore {
   subscribe(listener: () => void, demand: TasksDemand): () => void;
   setHistoryWindow(owner: object, window: DoneWindow | undefined): void;
+  setHostId(next?: string): void;
   /** Keep the board's subscriptions open for `reason`: until `ms` from now, or with no deadline when null. */
   hold(reason: TasksHoldReason, ms: number | null): void;
   hasHold(reason: TasksHoldReason): boolean;
@@ -1139,8 +1146,62 @@ const stores = new WeakMap<PaseoApi, TaskStore>();
 /** Stores with a warm hold, so turning the board off can drop them all. */
 const heldStores = new Set<TaskStore>();
 
-function createStore(api: PaseoApi): TaskStore {
+function createStore(api: PaseoApi, initialHostId?: string): TaskStore {
+  let storeHostId = initialHostId;
   const listeners = new Set<() => void>();
+  const bridgeForStore = () => (storeHostId ? getHostBridge(storeHostId) : null);
+  const isLocalStore = () => {
+    if (!storeHostId) return true;
+    const own = localHostId();
+    return own === null || own === storeHostId;
+  };
+  const currentLastTurnLoader = (): LastTurnLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return (agentIds) => bridge.lastTurns({ agentIds }).then((result) => result.turns);
+    return isLocalStore() ? lastTurnLoader : null;
+  };
+  const currentSubagentLoader = (): SubagentLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return (since) => bridge.subagents(since === undefined ? {} : { since });
+    return isLocalStore() ? subagentLoader : null;
+  };
+  const currentReadMarksLoader = (): ReadMarksLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return () => bridge.reads().then((result) => result.reads);
+    return isLocalStore() ? readMarksLoader : null;
+  };
+  const currentUnreadMarksLoader = (): UnreadMarksLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return () => bridge.unreads().then((result) => result.unreads);
+    return isLocalStore() ? unreadMarksLoader : null;
+  };
+  const currentUnreadClearer = (): UnreadClearer | null => {
+    const bridge = bridgeForStore();
+    if (bridge) {
+      return (agentIds) =>
+        bridge.unreadClear({ agentIds }).then((result) => {
+          if (!result.ok) throw new Error(result.error ?? "tasks.unread-clear failed");
+        });
+    }
+    return isLocalStore() ? unreadClearer : null;
+  };
+  const currentParentOriginsLoader = (): ParentOriginsLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return (since) => bridge.parentOrigins(since === undefined ? {} : { since });
+    return isLocalStore() ? parentOriginsLoader : null;
+  };
+  const currentLabelDefinitionsLoader = (): LabelDefinitionsLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return () => bridge.labels().then((result) => result.labels);
+    return isLocalStore() ? labelDefinitionsLoader : null;
+  };
+  const currentProjectIconsLoader = (): ProjectIconsLoader | null => {
+    const bridge = bridgeForStore();
+    if (bridge) return (projectIds) => bridge.projectIcons({ projectIds }).then((result) => result.icons);
+    return isLocalStore() ? projectIconsLoader : null;
+  };
+  let bridgeSubscribed = false;
+  let unsubBridge: (() => void) | null = null;
   const entries = new Map<string, AgentEntry>();
   const sourceMembers = new Map<string, Set<string>>();
   const historyScanKey = "history-scan";
@@ -2762,7 +2823,7 @@ function createStore(api: PaseoApi): TaskStore {
    * a tick so one snapshot's agents go together.
    */
   function requestLastTurnFor(agent: PaseoAgent) {
-    if (!lastTurnLoader || boardConsumers === 0) return;
+    if (!currentLastTurnLoader() || boardConsumers === 0) return;
     const prompt = agent.lastUserMessageAt ?? "";
     const working = agent.status === "running";
     const known = lastTurns.get(agent.id);
@@ -2801,7 +2862,7 @@ function createStore(api: PaseoApi): TaskStore {
    * `turns.last` waits for a record still being written.
    */
   function askAfterTurnEnd(agentId: string) {
-    if (!lastTurnLoader || boardConsumers === 0) return;
+    if (!currentLastTurnLoader() || boardConsumers === 0) return;
     const run = generation;
     setTimeout(() => {
       if (run !== generation || !entries.has(agentId)) return;
@@ -2811,7 +2872,7 @@ function createStore(api: PaseoApi): TaskStore {
   }
 
   function flushLastTurns(run: number) {
-    const loader = lastTurnLoader;
+    const loader = currentLastTurnLoader();
     const ids = [...lastTurnQueue];
     lastTurnQueue = new Set();
     if (!loader) return;
@@ -2904,7 +2965,7 @@ function createStore(api: PaseoApi): TaskStore {
    */
   let subagentDueAt = Number.POSITIVE_INFINITY;
   function scheduleSubagents(delay: number) {
-    if (!subagentLoader || consumers === 0) return;
+    if (!currentSubagentLoader() || consumers === 0) return;
     const due = Date.now() + delay;
     if (subagentTimer !== null && subagentDueAt <= due) return;
     if (subagentTimer !== null) clearTimeout(subagentTimer);
@@ -2918,7 +2979,7 @@ function createStore(api: PaseoApi): TaskStore {
   }
 
   async function readSubagents(run: number) {
-    const loader = subagentLoader;
+    const loader = currentSubagentLoader();
     if (!loader || subagentReading) return;
     subagentReading = true;
     try {
@@ -2977,7 +3038,7 @@ function createStore(api: PaseoApi): TaskStore {
 
   /** The server's inferred origins; a changed one relinks its card to the parent it names. */
   async function readOrigins(run: number) {
-    const loader = parentOriginsLoader;
+    const loader = currentParentOriginsLoader();
     if (!loader) return;
     try {
       const result = await loader(originsVersion);
@@ -3007,7 +3068,7 @@ function createStore(api: PaseoApi): TaskStore {
 
   /** The server's read marks; a changed one moves its card (and lets a failed parent go). */
   async function readReads(run: number) {
-    const loader = readMarksLoader;
+    const loader = currentReadMarksLoader();
     if (!loader) return;
     try {
       const marks = await loader();
@@ -3039,7 +3100,7 @@ function createStore(api: PaseoApi): TaskStore {
 
   /** The server's unread marks; a changed one moves a done card back to review. */
   async function readUnreads(run: number) {
-    const loader = unreadMarksLoader;
+    const loader = currentUnreadMarksLoader();
     if (!loader) return;
     try {
       const marks = await loader();
@@ -3532,7 +3593,7 @@ function createStore(api: PaseoApi): TaskStore {
    * shows on the next board. Without either, labels keep stand-in colors.
    */
   async function readLabelDefinitions(run: Run) {
-    const loader = labelDefinitionsLoader;
+    const loader = currentLabelDefinitionsLoader();
     if (!loader) return;
     try {
       const labels = await loader();
@@ -3657,6 +3718,24 @@ function createStore(api: PaseoApi): TaskStore {
     void openAgentSubscription(STATUS_KEY, activeOptions(STATUS_FILTER), run);
     void startWorkspaceSubscription({ generation, tier: "workspaces", tierRun: ++workspaceRun });
     scheduleSubagents(0);
+    if (!bridgeSubscribed) {
+      bridgeSubscribed = true;
+      let hadBridge = bridgeForStore() !== null;
+      unsubBridge = subscribeHostBridge(() => {
+        const hasBridge = bridgeForStore() !== null;
+        if (!hasBridge || hadBridge || consumers === 0) {
+          hadBridge = hasBridge;
+          return;
+        }
+        hadBridge = true;
+        scheduleSubagents(0);
+        if (boardConsumers > 0) {
+          void readLabelDefinitions({ generation, tier: "board", tierRun: boardRun });
+          lastTurnAsked.clear();
+          for (const entry of entries.values()) requestLastTurnFor(entry.agent);
+        }
+      });
+    }
   }
 
   function startAttention() {
@@ -4014,6 +4093,9 @@ function createStore(api: PaseoApi): TaskStore {
   }
 
   function stopAll() {
+    unsubBridge?.();
+    unsubBridge = null;
+    bridgeSubscribed = false;
     cancelRefresh("superseded");
     if (recoveryTimer !== null) clearTimeout(recoveryTimer);
     recoveryTimer = null;
@@ -4276,7 +4358,7 @@ function createStore(api: PaseoApi): TaskStore {
       const needsInput = shown.needs_input.cards.length;
       const running = shown.running.cards.length;
       const review = shown.review.cards.length;
-      const baseline = scope ? filterLanes(lanes, { ...scope.filters, query: "", workspaceIds: [], providers: [], labels: [] }) : lanes;
+      const baseline = scope ? filterLanes(lanes, { ...scope.filters, query: "", hostIds: [], workspaceIds: [], providers: [], labels: [] }) : lanes;
       const hidden = scope ? (["needs_input", "running", "review"] as const).flatMap((id) => {
         const visible = new Set(shown[id].cards.map((card) => card.id));
         return baseline[id].cards.filter((card) => !visible.has(card.id));
@@ -4438,7 +4520,7 @@ function createStore(api: PaseoApi): TaskStore {
    * or older server puts the mark back.
    */
   function openedAgent(id: string): void {
-    const clearer = unreadClearer;
+    const clearer = currentUnreadClearer();
     if (!clearer) return;
     if (unreadMarks.delete(id)) {
       batchUpdates(() => {
@@ -4497,7 +4579,7 @@ function createStore(api: PaseoApi): TaskStore {
           const settle = (icons: Map<string, ProjectIconData | null>) => {
             for (const [id, waiting] of batch) for (const done of waiting) done(icons.get(id) ?? null);
           };
-          const loader = projectIconsLoader;
+          const loader = currentProjectIconsLoader();
           if (!loader) return settle(new Map());
           // A server that cannot read the icons leaves the generated ones: an icon is not worth a board error.
           loader([...batch.keys()]).then(
@@ -4512,7 +4594,7 @@ function createStore(api: PaseoApi): TaskStore {
 
   function requestProjectIcon(projectId: string) {
     const iconApi = api.projects as PaseoApi["projects"] & OptionalProjectIconsApi;
-    if (typeof iconApi.icon !== "function" && !projectIconsLoader) return;
+    if (typeof iconApi.icon !== "function" && !currentProjectIconsLoader()) return;
     const revision = projects.get(projectId)?.projectIconRevision ?? null;
     const cached = projectIcons.get(projectId);
     if (cached?.revision === revision) return;
@@ -4766,6 +4848,9 @@ function createStore(api: PaseoApi): TaskStore {
   const store: TaskStore = {
     subscribe,
     setHistoryWindow,
+    setHostId(next?: string) {
+      if (next && !storeHostId) storeHostId = next;
+    },
     hold,
     hasHold: (reason) => holds.has(reason),
     dropHolds() {
@@ -4787,13 +4872,19 @@ function createStore(api: PaseoApi): TaskStore {
   return store;
 }
 
-function getStore(api: PaseoApi): TaskStore {
+export function getTaskStore(api: PaseoApi, hostId?: string): TaskStore {
   let store = stores.get(api);
   if (!store) {
-    store = createStore(api);
+    store = createStore(api, hostId);
     stores.set(api, store);
+  } else if (hostId) {
+    store.setHostId(hostId);
   }
   return store;
+}
+
+function getStore(api: PaseoApi, hostId?: string): TaskStore {
+  return getTaskStore(api, hostId);
 }
 
 /**
@@ -4801,8 +4892,8 @@ function getStore(api: PaseoApi): TaskStore {
  * `beforeRelease` runs as the board lets go, before its subscriptions could
  * close: a warm hold taken there keeps them open.
  */
-export function useTasks(paseo: PaseoApi, options: TasksOptions, beforeRelease?: (paseo: PaseoApi) => void): TasksHandle {
-  const store = getStore(paseo);
+export function useTasks(paseo: PaseoApi, options: TasksOptions, beforeRelease?: (paseo: PaseoApi) => void, hostId?: string): TasksHandle {
+  const store = getStore(paseo, hostId);
   const archived = options.includeDone && options.includeArchived === true;
   const windowOwner = useMemo(() => ({}), [store]);
   useLayoutEffect(() => {
@@ -4849,10 +4940,22 @@ export function holdTasks(paseo: PaseoApi, reason: TasksHoldReason, ms: number |
  * unread and then looked at does not come back to review. Without a store
  * for this host the server is still told.
  */
-export function openedTask(paseo: PaseoApi, agentId: string): void {
+export function openedTask(paseo: PaseoApi, agentId: string, hostId?: string): void {
   const store = stores.get(paseo);
-  if (store) store.openedAgent(agentId);
-  else void unreadClearer?.([agentId]).catch(() => {});
+  if (store) {
+    store.openedAgent(agentId);
+    return;
+  }
+  const bridge = hostId ? getHostBridge(hostId) : null;
+  if (bridge) {
+    void bridge.unreadClear({ agentIds: [agentId] }).then((result) => {
+      if (!result.ok) throw new Error(result.error ?? "tasks.unread-clear failed");
+    }).catch(() => {});
+    return;
+  }
+  if (!hostId || localHostId() === null || hostId === localHostId()) {
+    void unreadClearer?.([agentId]).catch(() => {});
+  }
 }
 
 export function hasTasksHold(paseo: PaseoApi, reason: TasksHoldReason): boolean {
@@ -4871,8 +4974,8 @@ export function releaseTasksHolds(): void {
  * the cards an unfiltered board draws, a provider subagent's included.
  * Re-renders only when a number changes.
  */
-export function useTaskCounts(paseo: PaseoApi, review: boolean, scope?: CountScope, questions = false): SidebarCounts {
-  const store = getStore(paseo);
+export function useTaskCounts(paseo: PaseoApi, review: boolean, scope?: CountScope, questions = false, hostId?: string): SidebarCounts {
+  const store = getStore(paseo, hostId);
   const subscribe = useMemo(
     () => (listener: () => void) => store.subscribe(listener, { board: false, done: false, attention: review }),
     [store, review],
@@ -4904,6 +5007,7 @@ export function filterLanes(lanes: Record<LaneId, LaneModel>, filters: BoardFilt
   const query = filters.query.trim().toLowerCase();
   const matches = (card: TaskCard) => {
     return matchesTaskSearch(card, query, firstMessages?.get(card.id), home) &&
+      ((filters.hostIds?.length ?? 0) === 0 || (card.hostId !== undefined && filters.hostIds!.includes(card.hostId))) &&
       (filters.workspaceIds.length === 0 || (card.location.workspaceId !== null && filters.workspaceIds.includes(card.location.workspaceId))) &&
       (filters.providers.length === 0 || filters.providers.includes(card.provider)) &&
       (filters.labels.length === 0 || card.labels.some((label) => filters.labels.includes(label.name)));

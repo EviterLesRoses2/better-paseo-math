@@ -14,6 +14,7 @@ import { decodeSort, encodeSort, type BoardSort } from "./sort";
  */
 export interface BoardParams {
   query: string;
+  hostIds?: string[];
   workspaceIds: string[];
   providers: string[];
   labels: string[];
@@ -25,6 +26,7 @@ export interface BoardParams {
 
 export const EMPTY_PARAMS: BoardParams = {
   query: "",
+  hostIds: [],
   workspaceIds: [],
   providers: [],
   labels: [],
@@ -39,8 +41,11 @@ export interface BoardDefaults {
   doneWindow: DoneWindow;
 }
 
+/** Shared session key used when aggregating multiple hosts into one board. */
+export const UNIFIED_SESSION_KEY = "__unified__";
+
 // Short keys: params ride in the screen's URL.
-const KEY = { query: "q", workspaceIds: "ws", providers: "agent", labels: "label", hideSubtasks: "sub", doneWindow: "win", sort: "sort" } as const;
+const KEY = { query: "q", hostIds: "host", workspaceIds: "ws", providers: "agent", labels: "label", hideSubtasks: "sub", doneWindow: "win", sort: "sort" } as const;
 
 /** A list as one param: each item URI-encoded, so ids and label names may hold commas. */
 function encodeList(values: readonly string[]): string {
@@ -67,6 +72,7 @@ export function encodeBoardParams(params: BoardParams): PluginScreenParams {
   const out: PluginScreenParams = {};
   const query = params.query.trim();
   if (query) out[KEY.query] = query;
+  if (params.hostIds?.length) out[KEY.hostIds] = encodeList(params.hostIds);
   if (params.workspaceIds.length) out[KEY.workspaceIds] = encodeList(params.workspaceIds);
   if (params.providers.length) out[KEY.providers] = encodeList(params.providers);
   if (params.labels.length) out[KEY.labels] = encodeList(params.labels);
@@ -87,6 +93,7 @@ export function decodeBoardParams(params: PluginScreenParams | null | undefined)
   const win = read(KEY.doneWindow);
   return {
     query: read(KEY.query)?.trim() ?? "",
+    hostIds: decodeList(read(KEY.hostIds)),
     workspaceIds: decodeList(read(KEY.workspaceIds)),
     providers: decodeList(read(KEY.providers)),
     labels: decodeList(read(KEY.labels)),
@@ -132,6 +139,7 @@ export function resolveBoardParams(params: BoardParams, defaults: BoardDefaults)
   return {
     filters: {
       query: params.query,
+      hostIds: params.hostIds ?? [],
       workspaceIds: params.workspaceIds,
       providers: params.providers,
       labels: params.labels,
@@ -143,13 +151,14 @@ export function resolveBoardParams(params: BoardParams, defaults: BoardDefaults)
 
 /**
  * The filter badge on the phone More button, the tablet Filters button, and
- * the desktop sheet's Filters button: one per selected workspace, agent and
+ * the desktop sheet's Filters button: one per selected host, workspace, agent and
  * label, and one for a search. The done window and subtask visibility have
  * their own controls and do not contribute.
  */
 export function activeFilterCount(params: BoardParams, defaults: BoardDefaults): number {
   const { filters } = resolveBoardParams(params, defaults);
   return (
+    (filters.hostIds?.length ?? 0) +
     filters.workspaceIds.length +
     filters.providers.length +
     filters.labels.length +
@@ -180,9 +189,45 @@ interface HostSession {
   phoneLaneOffsets: Partial<Record<LaneId, number>>;
 }
 
-const sessions = new Map<string, HostSession>();
-let lastHost: string | null = null;
-const paramsListeners = new Set<() => void>();
+interface OpenRequestEntry {
+  token: string;
+  agentId: string;
+  serverId?: string;
+}
+
+interface ParamsRuntimeState {
+  sessions: Map<string, HostSession>;
+  lastHost: string | null;
+  paramsListeners: Set<() => void>;
+  clearRequests: Map<string, number>;
+  openRequests: Map<string, OpenRequestEntry>;
+  nextOpenRequest: number;
+}
+
+const PARAMS_STATE_KEY = "__betterPaseoTasksParamsStateV1";
+
+function paramsState(): ParamsRuntimeState {
+  const holder = globalThis as Record<string, unknown>;
+  const existing = holder[PARAMS_STATE_KEY] as Partial<ParamsRuntimeState> | undefined;
+  if (
+    existing?.sessions instanceof Map &&
+    existing?.paramsListeners instanceof Set &&
+    existing?.clearRequests instanceof Map &&
+    existing?.openRequests instanceof Map
+  ) {
+    return existing as ParamsRuntimeState;
+  }
+  const created: ParamsRuntimeState = {
+    sessions: new Map<string, HostSession>(),
+    lastHost: null,
+    paramsListeners: new Set<() => void>(),
+    clearRequests: new Map<string, number>(),
+    openRequests: new Map<string, OpenRequestEntry>(),
+    nextOpenRequest: 0,
+  };
+  holder[PARAMS_STATE_KEY] = created;
+  return created;
+}
 
 const isLane = (value: unknown): value is LaneId => LANE_ORDER.includes(value as LaneId);
 
@@ -198,10 +243,11 @@ function reviveSession(raw: unknown): HostSession {
 }
 
 function session(hostId: string): HostSession {
-  let entry = sessions.get(hostId);
+  const state = paramsState();
+  let entry = state.sessions.get(hostId);
   if (!entry) {
     entry = reviveSession(carriedSession(hostId));
-    sessions.set(hostId, entry);
+    state.sessions.set(hostId, entry);
   }
   return entry;
 }
@@ -212,30 +258,33 @@ function update(hostId: string, change: Partial<HostSession>): void {
 }
 
 export function rememberBoardParams(hostId: string, params: BoardParams): void {
+  const state = paramsState();
   const changed = session(hostId).params !== params;
   update(hostId, { params });
-  lastHost = hostId;
-  if (changed) for (const listener of [...paramsListeners]) listener();
+  state.lastHost = hostId;
+  if (changed) for (const listener of [...state.paramsListeners]) listener();
 }
 
-const clearRequests = new Map<string, number>();
-
-// A route can be restored long after a tap. Keep the target in memory and
-// consume it only when the matching route reaches the board on the same host.
-const openRequests = new Map<string, { token: string; agentId: string }>();
-let nextOpenRequest = 0;
-
-export function requestBoardOpen(hostId: string, agentId: string): string {
-  const token = `${Date.now()}-${++nextOpenRequest}`;
-  openRequests.set(hostId, { token, agentId });
+export function requestBoardOpen(hostId: string, agentId: string, serverId?: string): string {
+  const state = paramsState();
+  const token = `${Date.now()}-${++state.nextOpenRequest}`;
+  state.openRequests.set(hostId, { token, agentId, serverId });
   return token;
 }
 
 export function consumeBoardOpen(hostId: string, token: string | undefined): string | undefined {
-  const request = openRequests.get(hostId);
+  return consumeBoardOpenTarget(hostId, token)?.agentId;
+}
+
+export function consumeBoardOpenTarget(
+  hostId: string,
+  token: string | undefined,
+): { agentId: string; serverId?: string } | undefined {
+  const state = paramsState();
+  const request = state.openRequests.get(hostId);
   if (!request || request.token !== token) return undefined;
-  openRequests.delete(hostId);
-  return request.agentId;
+  state.openRequests.delete(hostId);
+  return { agentId: request.agentId, ...(request.serverId ? { serverId: request.serverId } : null) };
 }
 
 /**
@@ -245,26 +294,28 @@ export function consumeBoardOpen(hostId: string, token: string | undefined): str
  * request travels beside the params instead.
  */
 export function requestBoardClear(hostId: string): void {
-  clearRequests.set(hostId, (clearRequests.get(hostId) ?? 0) + 1);
-  for (const listener of [...paramsListeners]) listener();
+  const state = paramsState();
+  state.clearRequests.set(hostId, (state.clearRequests.get(hostId) ?? 0) + 1);
+  for (const listener of [...state.paramsListeners]) listener();
 }
 
 /** How many times this host has been asked to clear; the board applies each new value once. */
 export function boardClearCount(hostId: string): number {
-  return clearRequests.get(hostId) ?? 0;
+  return paramsState().clearRequests.get(hostId) ?? 0;
 }
 
 /** Re-runs `listener` when a board remembers new params on any host. */
 export function subscribeBoardParams(listener: () => void): () => void {
-  paramsListeners.add(listener);
+  const listeners = paramsState().paramsListeners;
+  listeners.add(listener);
   return () => {
-    paramsListeners.delete(listener);
+    listeners.delete(listener);
   };
 }
 
 /** The board's last state on this host; the most recent host's when none is given. */
 export function lastBoardParams(hostId?: string | null): BoardParams {
-  const id = hostId ?? lastHost;
+  const id = hostId ?? paramsState().lastHost;
   return id !== null ? session(id).params : EMPTY_PARAMS;
 }
 
@@ -302,10 +353,13 @@ export function rememberedCollapsed(hostId: string): LaneId[] {
 
 /** Tests only. */
 export function resetBoardSessions(): void {
-  sessions.clear();
-  paramsListeners.clear();
-  clearRequests.clear();
-  openRequests.clear();
-  lastHost = null;
+  const state = paramsState();
+  state.sessions.clear();
+  state.paramsListeners.clear();
+  state.clearRequests.clear();
+  state.openRequests.clear();
+  state.lastHost = null;
+  state.nextOpenRequest = 0;
+  delete (globalThis as Record<string, unknown>)[PARAMS_STATE_KEY];
   forgetCarried();
 }

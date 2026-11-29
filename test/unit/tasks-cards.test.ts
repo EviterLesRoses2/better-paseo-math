@@ -1135,6 +1135,7 @@ describe("TaskCardView rows", () => {
     expect(flat(title.props.style)).toMatchObject({ fontSize: 12, fontWeight: "500" });
     expect(pills(tree.root)).toEqual([
       ["pill-model", "GPT-5.5 Codex"],
+      ["pill-host", "Mac mini"],
       ["pill-branch", "feat/tasks-board"],
       ["pill-label-frontend", "frontend"],
       ["pill-label-p1", "p1"],
@@ -1228,8 +1229,9 @@ describe("TaskCardView rows", () => {
 
   it("keeps the thinking level in a pill of its own when the model pill is off", async () => {
     const tree = await render(cardElement(sample("sample-running"), { fields: fields("standard", { provider: false, model: false }) }));
-    expect(pills(tree.root).slice(0, 2)).toEqual([
+    expect(pills(tree.root).slice(0, 3)).toEqual([
       ["pill-thinking", "Medium"],
+      ["pill-host", "Mac mini"],
       ["pill-branch", "feat/tasks-board"],
     ]);
     expect(icons(hostByTestId(tree.root, "pill-thinking"))).toEqual(["Brain"]);
@@ -1323,17 +1325,26 @@ describe("TaskCardView rows", () => {
     expect(details).not.toHaveBeenCalled();
     expect(hostByTestId(tree.root, "task-card-menu")).toBeDefined();
 
-    const done = await render(cardElement(sample("sample-done")));
-    await act(async () => hostByTestId(done.root, "pill-folder").props.onPress());
+    const doneDefault = await render(cardElement(sample("sample-done")));
+    await act(async () => hostByTestId(doneDefault.root, "pill-host").props.onPress());
+    expect(clipboard.copyText).toHaveBeenLastCalledWith("Mac mini");
+    expect(clipboard.show).toHaveBeenLastCalledWith("Copied host name");
+
+    const doneWithFolder = await render(cardElement(sample("sample-done"), { fields: fields("standard", { folder: true }) }));
+    await act(async () => hostByTestId(doneWithFolder.root, "pill-folder").props.onPress());
     expect(clipboard.copyText).toHaveBeenLastCalledWith("scratch");
     expect(clipboard.show).toHaveBeenLastCalledWith("Copied folder name");
-    const label = hostByTestId(done.root, "pill-label-frontend");
+    const label = hostByTestId(doneWithFolder.root, "pill-label-frontend");
     await act(async () => label.props.onHoverIn());
-    expect(flat(hostByTestId(done.root, "pill-label-frontend").props.style).backgroundColor).toBe("transparent");
+    expect(flat(hostByTestId(doneWithFolder.root, "pill-label-frontend").props.style).backgroundColor).toBe("transparent");
   });
 
-  it("draws the folder as a pill when there is no branch", async () => {
-    const tree = await render(cardElement(sample("sample-done")));
+  it("draws the host pill by default and the folder pill when enabled", async () => {
+    const defaultDone = await render(cardElement(sample("sample-done")));
+    expect(texts(hostByTestId(defaultDone.root, "pill-host"))).toEqual(["Mac mini"]);
+    expect(defaultDone.root.findAll((node) => typeof node.type === "string" && node.props.testID === "pill-folder")).toHaveLength(0);
+
+    const tree = await render(cardElement(sample("sample-done"), { fields: fields("standard", { folder: true }) }));
     expect(texts(hostByTestId(tree.root, "pill-folder"))).toEqual(["scratch"]);
     expect(icons(tree.root)).not.toContain("GitBranch");
     expect(cardLayout(sample("sample-failed"), fields("standard"), false).branch).toBe(true);
@@ -2238,6 +2249,7 @@ describe("TaskCardView compact tiers", () => {
     const all = texts(tree.root);
     expect(pills(tree.root)).toEqual([
       ["pill-model", "GPT-5.5 Codex"],
+      ["pill-host", "Mac mini"],
       ["pill-branch", "feat/tasks-board"],
       ["pill-label-frontend", "frontend"],
       ["pill-labels-more", "+2"],

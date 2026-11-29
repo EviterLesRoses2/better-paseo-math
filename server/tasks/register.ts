@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "../paseo-types";
@@ -438,8 +439,36 @@ export function registerTasksServer(
   });
   server.handle(tasksSubagentsRpc, async ({ since }, context) => subagents.read(context?.paseo, since));
   server.handle(tasksSubagentTimelineRpc, (input) => readSubagentTimeline(host, input));
+  let cachedHostId: string | undefined;
+  const resolveHostId = async (paseo?: PaseoApi): Promise<string | undefined> => {
+    if (cachedHostId) return cachedHostId;
+    try {
+      const directory = await paseo?.hosts?.list?.();
+      const id = directory?.self?.serverId;
+      if (typeof id === "string" && id.trim()) {
+        cachedHostId = id.trim();
+        return cachedHostId;
+      }
+    } catch {
+      // Older hosts or test mocks may not expose paseo.hosts.list.
+    }
+    const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
+    try {
+      const id = (await readFile(join(home, "server-id"), "utf8")).trim();
+      if (id) {
+        cachedHostId = id;
+        return cachedHostId;
+      }
+    } catch {
+      // No server-id file in this home.
+    }
+    return undefined;
+  };
   server.handle(tasksChunkRpc, ({ id }) => ({ code: TASKS_CHUNK?.id === id ? TASKS_CHUNK.code : null }));
-  server.handle(tasksCapabilitiesRpc, async () => ({ stop: (await resolveCli()) !== null, read: host.available() }));
+  server.handle(tasksCapabilitiesRpc, async (_input, context) => {
+    const [cli, hostId] = await Promise.all([resolveCli(), resolveHostId(context?.paseo)]);
+    return { stop: cli !== null, read: host.available(), ...(hostId ? { hostId } : {}) };
+  });
   server.handle(tasksReadRpc, async ({ agentIds }) => {
     const result = await markRead(host, agentIds);
     if (result.ok) {

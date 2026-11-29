@@ -1,7 +1,9 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PaseoAgentTimelineHandle, PaseoApi } from "@getpaseo/client";
 import { titleUndoRpc, titleUpdateRpc, type TitleUpdateState } from "../../../shared/title-generation";
+import { getHostBridge, subscribeHostBridge } from "../host-bridge";
+import { rawAgentId, type TaskCard } from "../model";
 
 const IDLE: TitleUpdateState = { state: "idle" };
 const RUNNING: TitleUpdateState = { state: "running" };
@@ -217,20 +219,133 @@ export function createTitleUpdateControl(call: Call, watch?: Watch, restore?: (i
   }
   return control;
 }
-export type TitleUpdateControl = ReturnType<typeof createTitleUpdateControl>;
+export interface TitleUpdateMultiHostOptions {
+  primaryHostId?: string;
+  cardById?: (agentId: string) => TaskCard | undefined;
+  apiForCard?: (card: TaskCard) => PaseoApi;
+  hostIdFor?: (agentId: string) => string | undefined;
+  rawIdFor?: (agentId: string) => string;
+}
+
+export type TitleUpdateControl = ReturnType<typeof createTitleUpdateControl> & {
+  canUpdate?: (card: TaskCard) => boolean;
+};
+
+type CallRpc = (input: { agentId: string; action: "start" | "status"; mode: "apply" | "preview" }) => Promise<TitleUpdateState>;
+type RestoreRpc = (input: { agentId: string; title: string; previousTitle: string }) => Promise<{ ok: boolean; error: string | null }>;
+
+interface ControlHolder {
+  control: ReturnType<typeof createTitleUpdateControl>;
+  paseo: PaseoApi;
+  call: CallRpc;
+  restore: RestoreRpc;
+  multi: TitleUpdateMultiHostOptions | undefined;
+}
 
 // Keep an in-flight action across board remounts, independently for each host API.
-const controls = new WeakMap<PaseoApi, TitleUpdateControl>();
-export function useTitleUpdateControl(paseo: PaseoApi, mode: "apply" | "preview" = "apply"): TitleUpdateControl {
+const holders = new WeakMap<PaseoApi, ControlHolder>();
+
+function makeHolder(
+  paseo: PaseoApi,
+  mode: "apply" | "preview",
+  initialCall: CallRpc,
+  initialRestore: RestoreRpc,
+  initialMulti: TitleUpdateMultiHostOptions | undefined,
+): ControlHolder {
+  const helperApis = new Map<string, PaseoApi>();
+  const holder: ControlHolder = {
+    control: null as unknown as ReturnType<typeof createTitleUpdateControl>,
+    paseo,
+    call: initialCall,
+    restore: initialRestore,
+    multi: initialMulti,
+  };
+  const resolveTarget = (boardId: string) => {
+    const multi = holder.multi;
+    const card = multi?.cardById?.(boardId);
+    const cardHostId = card?.hostId ?? multi?.hostIdFor?.(boardId);
+    const primaryHostId = multi?.primaryHostId;
+    const isRemote = Boolean(cardHostId && primaryHostId && cardHostId !== primaryHostId);
+    const rawId = card ? rawAgentId(card) : multi?.rawIdFor?.(boardId) ?? boardId;
+    const api = card && multi?.apiForCard ? multi.apiForCard(card) : holder.paseo;
+    return { cardHostId, isRemote, rawId, api };
+  };
+  holder.control = createTitleUpdateControl(
+    async ({ agentId, action }) => {
+      const { cardHostId, isRemote, rawId, api } = resolveTarget(agentId);
+      const result = isRemote
+        ? await (() => {
+            const bridge = getHostBridge(cardHostId);
+            if (!bridge) throw new Error("Title update bridge is unavailable for this host.");
+            return bridge.titleUpdate({ agentId: rawId, action, mode });
+          })()
+        : await holder.call({ agentId: rawId, action, mode });
+      if (result.state === "running" && result.helperId) {
+        helperApis.set(result.helperId, api);
+      }
+      return result;
+    },
+    (helperId, onChunk) => watchReply(helperApis.get(helperId) ?? holder.paseo, helperId, onChunk),
+    mode === "apply"
+      ? async ({ agentId, title, previousTitle }) => {
+          const { cardHostId, isRemote, rawId } = resolveTarget(agentId);
+          if (isRemote) {
+            const bridge = getHostBridge(cardHostId);
+            if (!bridge) throw new Error("Title update bridge is unavailable for this host.");
+            return bridge.titleUndo({ agentId: rawId, title, previousTitle });
+          }
+          return holder.restore({ agentId: rawId, title, previousTitle });
+        }
+      : undefined,
+  );
+  return holder;
+}
+
+export function useTitleUpdateControl(
+  paseo: PaseoApi,
+  mode: "apply" | "preview" = "apply",
+  multi?: TitleUpdateMultiHostOptions,
+): TitleUpdateControl {
   const call = useRpc(titleUpdateRpc);
   const restore = useRpc(titleUndoRpc);
-  return useMemo(() => {
-    const existing = mode === "apply" ? controls.get(paseo) : undefined;
-    if (existing) return existing;
-    const control = createTitleUpdateControl((input) => call({ ...input, mode }), (helperId, onChunk) => watchReply(paseo, helperId, onChunk), mode === "apply" ? restore : undefined);
-    if (mode === "apply") controls.set(paseo, control);
-    return control;
+  const [bridgeTick, setBridgeTick] = useState(0);
+  useEffect(() => subscribeHostBridge(() => setBridgeTick((v) => v + 1)), []);
+
+  const baseControl = useMemo(() => {
+    const existing = mode === "apply" ? holders.get(paseo) : undefined;
+    if (existing) {
+      existing.paseo = paseo;
+      existing.call = call;
+      existing.restore = restore;
+      existing.multi = multi;
+      return existing.control;
+    }
+    const created = makeHolder(paseo, mode, call, restore, multi);
+    if (mode === "apply") holders.set(paseo, created);
+    return created.control;
   }, [paseo, call, restore, mode]);
+
+  if (mode === "apply") {
+    const existing = holders.get(paseo);
+    if (existing) {
+      existing.paseo = paseo;
+      existing.call = call;
+      existing.restore = restore;
+      existing.multi = multi;
+    }
+  }
+
+  const primaryHostId = multi?.primaryHostId;
+  const canUpdate = useCallback(
+    (card: TaskCard) => {
+      const cardHostId = card.hostId;
+      if (!cardHostId || !primaryHostId || cardHostId === primaryHostId) return true;
+      return Boolean(getHostBridge(cardHostId));
+    },
+    [primaryHostId, bridgeTick],
+  );
+
+  return useMemo(() => ({ ...baseControl, canUpdate }), [baseControl, canUpdate]);
 }
 
 type LiveApi = { agents: { ref(id: string): { timeline: Pick<PaseoAgentTimelineHandle, "subscribe"> } } };

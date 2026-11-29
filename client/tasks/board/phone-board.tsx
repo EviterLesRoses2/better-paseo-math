@@ -706,9 +706,14 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
     const next = delta < 0 ? props.previousId : props.nextId;
     if (next) props.onShow(next);
   };
-  const stopAvailable = !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
+  const stopAllowed = board.stop.canStop ? board.stop.canStop(card) : board.stop.available;
+  const stopAvailable = stopAllowed && !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
   const stop = stopAvailable ? { phase: board.stop.phase(card.id), onPress: () => board.callbacks.onStop?.(card, { withChildren: !card.stoppable }) } : null;
   const onPermission = (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button);
+  const cardApi = board.apiForCard ? board.apiForCard(card) : board.paseo;
+  const unarchiveAllowed = board.unarchive.canUnarchive ? board.unarchive.canUnarchive(card) : board.unarchive.available;
+  const readAllowed = board.read.canRead ? board.read.canRead(card) : board.read.available;
+  const unreadAllowed = board.unread ? (board.unread.canUnread ? board.unread.canUnread(card) : true) : false;
   // Whether the card's content runs under the action bar: only the bar draws again when it changes.
   const noteEdge = useCallback((under: boolean) => props.edge.set({ headerUnderBar: under }), [props.edge]);
   return (
@@ -731,6 +736,8 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           translationAgentId={card.subagent ? card.parent?.id : card.id}
           searchQuery={board.params.query}
           card={card}
+          boardHostId={board.hostId}
+          cardApi={cardApi}
           theme={theme}
           language={board.language}
           strings={board.strings.sidebar}
@@ -761,10 +768,10 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           lastMessage={lastMessage}
           questionContext={questionContext}
           sessionTokens={sessionTokens}
-          unarchive={board.unarchive.available ? board.unarchive : null}
+          unarchive={unarchiveAllowed ? board.unarchive : null}
           archive={board.archive}
-          markRead={board.read.available ? board.read : null}
-          markUnread={board.unread ?? null}
+          markRead={readAllowed ? board.read : null}
+          markUnread={unreadAllowed ? board.unread ?? null : null}
           onScrollEdge={noteEdge}
         />
         </TranslationSettingsParentCloseContext.Provider>
@@ -776,9 +783,13 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
 
 function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" | "theme" | "onOpen" | "edge">) {
   const { card, board, theme } = props;
-  const stopAvailable = !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
+  const stopAllowed = board.stop.canStop ? board.stop.canStop(card) : board.stop.available;
+  const stopAvailable = stopAllowed && !!board.callbacks.onStop && (card.stoppable || activeStopChildren(card).length > 0);
   const stop = stopAvailable ? { phase: board.stop.phase(card.id), onPress: () => board.callbacks.onStop?.(card, { withChildren: !card.stoppable }) } : null;
   const onPermission = (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button);
+  const unarchiveAllowed = board.unarchive.canUnarchive ? board.unarchive.canUnarchive(card) : board.unarchive.available;
+  const readAllowed = board.read.canRead ? board.read.canRead(card) : board.read.available;
+  const unreadAllowed = board.unread ? (board.unread.canUnread ? board.unread.canUnread(card) : true) : false;
   return <EdgeActionBar
         chrome={props.edge}
         scrollHeader
@@ -792,10 +803,10 @@ function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" 
         stop={stop}
         permissionButtons={board.buttonsFor(card)}
         onPermission={onPermission}
-        unarchive={board.unarchive.available ? board.unarchive : null}
+        unarchive={unarchiveAllowed ? board.unarchive : null}
         archive={board.archive}
-        markRead={board.read.available ? board.read : null}
-        markUnread={board.unread ?? null}
+        markRead={readAllowed ? board.read : null}
+        markUnread={unreadAllowed ? board.unread ?? null : null}
       />;
 }
 

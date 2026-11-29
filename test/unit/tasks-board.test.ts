@@ -151,6 +151,7 @@ describe("board params", () => {
   it("round-trips every field, including commas and non-ASCII in list items", () => {
     const params: BoardParams = {
       query: "迁移 脚本",
+      hostIds: ["host-1", "mac,2"],
       workspaceIds: ["wks_1", "wks,2"],
       providers: ["claude", "codex"],
       labels: ["上游 PR", "a/b%c"],
@@ -183,7 +184,7 @@ describe("board params", () => {
 
   it("resolves switches that follow the settings", () => {
     expect(resolveBoardParams(EMPTY_PARAMS, { hideSubtasks: true, doneWindow: "all" })).toEqual({
-      filters: { query: "", workspaceIds: [], providers: [], labels: [], hideSubtasks: true },
+      filters: { query: "", hostIds: [], workspaceIds: [], providers: [], labels: [], hideSubtasks: true },
       doneWindow: "all",
     });
     expect(resolveBoardParams({ ...EMPTY_PARAMS, hideSubtasks: false, doneWindow: "7d" }, { hideSubtasks: true, doneWindow: "all" }).doneWindow).toBe("7d");
@@ -563,7 +564,7 @@ describe("filter options", () => {
       ({ ...sampleCards()[0]!, provider, location: { ...sampleCards()[0]!.location, workspaceId, projectId } }) as TaskCard;
     const pay = card("claude", "wks_p2", "prj_pay");
     const start: BoardParams = { ...EMPTY_PARAMS, query: "refund", labels: ["bug"], providers: ["codex"], workspaceIds: ["wks_w1"] };
-    expect(cardFilterState(start, pay, workspaces)).toEqual({ agent: false, workspace: false, project: false });
+    expect(cardFilterState(start, pay, workspaces)).toEqual({ host: null, agent: false, workspace: false, project: false });
     // One filter becomes the card's; search and labels stay.
     const agent = filterToCard(start, pay, workspaces, "agent");
     expect(agent).toEqual({ ...start, providers: ["claude"] });
@@ -573,13 +574,13 @@ describe("filter options", () => {
     expect(workspace.workspaceIds).toEqual(["wks_p2"]);
     const project = filterToCard(workspace, pay, workspaces, "project");
     expect(project.workspaceIds).toEqual(["wks_p1", "wks_p2"]);
-    expect(cardFilterState(project, pay, workspaces)).toEqual({ agent: true, workspace: false, project: true });
+    expect(cardFilterState(project, pay, workspaces)).toEqual({ host: null, agent: true, workspace: false, project: true });
     // Chosen again while on, it clears that filter only.
     expect(filterToCard(project, pay, workspaces, "project")).toEqual({ ...project, workspaceIds: [] });
     expect(filterToCard(project, pay, workspaces, "agent")).toEqual({ ...project, providers: [] });
     // A card without a workspace, or of a project Paseo does not list, has no such row and changes nothing.
     const loose = card("claude", null, "prj_gone");
-    expect(cardFilterState(start, loose, workspaces)).toEqual({ agent: false, workspace: null, project: null });
+    expect(cardFilterState(start, loose, workspaces)).toEqual({ host: null, agent: false, workspace: null, project: null });
     expect(filterToCard(start, loose, workspaces, "project")).toBe(start);
   });
 

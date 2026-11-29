@@ -1,7 +1,7 @@
 import { shortenHome } from "../../paths/format-path";
-import type { TaskCard, TaskLabel } from "../model";
+import { rawAgentId, type TaskCard, type TaskLabel } from "../model";
 
-export type SearchField = "title" | "prompt" | "conversation" | "pr" | "label" | "branch" | "folder" | "project" | "workspace" | "path" | "model" | "id";
+export type SearchField = "title" | "prompt" | "conversation" | "pr" | "label" | "branch" | "folder" | "host" | "project" | "workspace" | "path" | "model" | "id";
 export interface SearchRange {
   start: number;
   end: number;
@@ -17,6 +17,7 @@ export interface SearchHit {
 }
 export interface SearchVisibility {
   title: boolean;
+  host?: boolean;
   project: boolean;
   workspace: boolean;
   branch: boolean;
@@ -179,6 +180,7 @@ export function taskSearchHits(card: TaskCard, query: string, visibility: Search
   );
   for (const label of card.labels) add("label", [label.name], labels.includes(label) ? [label.name] : []);
   add("branch", [location.branch], visibility.branch ? [location.branch] : [], true);
+  add("host", [card.hostLabel], visibility.host ? [card.hostLabel] : []);
   add("folder", [location.folder, location.folderName], visibility.folder ? [location.folder] : []);
   add("project", [location.projectName], visibility.project ? [location.projectName] : []);
   add("workspace", [location.workspaceName, location.workspaceTitle], visibility.workspace ? [location.workspaceName] : []);
@@ -195,13 +197,13 @@ export function taskSearchHits(card: TaskCard, query: string, visibility: Search
     visibility.modelPill ? [visibility.model && card.modelLabel ? card.modelLabel : card.providerLabel] : [],
     true,
   );
-  add("id", [card.id], [], true);
+  add("id", [rawAgentId(card)], [], true);
   return hits;
 }
 
 /** Visible fields follow the card's reading order; hidden fields retain the summary priority. */
 export function orderedSearchHits(hits: SearchHit[]): SearchHit[] {
-  const order: SearchField[] = ["project", "workspace", "title", "model", "branch", "folder", "path", "label", "pr", "id", "prompt", "conversation"];
+  const order: SearchField[] = ["project", "workspace", "title", "model", "host", "branch", "folder", "path", "label", "pr", "id", "prompt", "conversation"];
   return [
     ...hits.filter((hit) => hit.visible).sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field)),
     ...hits.filter((hit) => !hit.visible),
@@ -218,7 +220,7 @@ export function detailSearchHits(card: TaskCard, query: string): SearchHit[] {
       "model",
       [card.provider, card.providerLabel, card.model, card.modelLabel].filter((value) => value?.toLowerCase() !== model.toLowerCase()),
     ],
-    ["id", [card.id]],
+    ["id", [rawAgentId(card)]],
   ];
   return values.flatMap(([field, texts]) => {
     const text = [...new Set(texts.filter((value): value is string => Boolean(value) && searchRanges(value!, query).length > 0))].join(

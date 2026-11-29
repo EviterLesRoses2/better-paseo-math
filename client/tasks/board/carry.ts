@@ -24,7 +24,7 @@ const CARRY = "__betterPaseoTasksCarry";
 const SNAPSHOT_VERSION = 1;
 
 /** The snapshot's data, without the store methods: those would keep the disposed store alive. */
-export type CarriedBoard = Pick<TasksSnapshot, "lanes" | "counts" | "byId" | "workspaces" | "providers" | "labels">;
+export type CarriedBoard = Pick<TasksSnapshot, "lanes" | "counts" | "byId" | "workspaces" | "providers" | "labels" | "hosts">;
 
 interface HostCarry {
   settings?: unknown;
@@ -113,8 +113,8 @@ function optionsKey(options: TasksOptions): string {
 }
 
 export function carryBoard(hostId: string, options: TasksOptions, tasks: TasksSnapshot): void {
-  const { lanes, counts, byId, workspaces, providers, labels } = tasks;
-  carried(hostId).board = { key: optionsKey(options), shape: cardShape(), data: { lanes, counts, byId, workspaces, providers, labels } };
+  const { lanes, counts, byId, workspaces, providers, labels, hosts } = tasks;
+  carried(hostId).board = { key: optionsKey(options), shape: cardShape(), data: { lanes, counts, byId, workspaces, providers, labels, hosts } };
 }
 
 /** The cards this host's board last drew with these options, when they are shaped like this bundle's. */

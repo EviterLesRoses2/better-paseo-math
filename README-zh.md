@@ -7,6 +7,7 @@ Better Paseo Math 是基于 [RoundRedDot 的 Better Paseo](https://github.com/Ro
 - **LaTeX 公式与表格换行**：正文和表格单元格支持 `$...$` 与 `\(...\)` 行内公式，支持 `$$...$$`、`\[...\]` 及 `math` 代码块独立公式；由本地 Paseo 守护进程内置 MathJax 渲染并可切回源码；支持 Markdown 表格及行内的 `<br>` / `<br/>` / `<br />` 多行渲染与按最长行计算的列宽。
 - **重新编辑已发送消息并覆盖后续**。可在命令中心选择「重新编辑上一条消息」，覆盖重发或将上一条提问放回输入框。服务商支持原生回退时使用 Paseo 原生功能。其他服务商会在同一工作区创建保留前文的替代分支，可归档原对话。
 - **创建对话副本**。可从助手回复、命令中心或通过 `/fork` 创建对话副本，并保留截至分叉点的历史。
+- **跨设备统一任务看板**：同时在线连接多台 Paseo 主机时，默认自动将所有在线主机上的任务聚合到同一个任务看板和侧边栏计数中，并在顶部筛选栏、窄屏筛选面板、详情侧边栏和卡片右键菜单提供「设备 / Host」筛选（单设备时自动隐藏）。任务卡片在模型标签右侧默认显示带省略号截断的设备标签（文件夹标签保留为可选开关），对于未安装本插件的远端主机也会优雅降级运行。
 - **统一风格的侧边对话（Sidechat）**：完整集成改编自 [Norman-else/paseo-better-sidechat](https://github.com/Norman-else/paseo-better-sidechat)（`284f9e00`）的多服务商侧边对话能力，全面统一采用 Better Paseo Math 的主题 Token、字体、`MarkdownView` + MathJax 公式渲染、工具/思考/待办/通知卡片以及设置页「侧边对话」标签页。
 - **Antigravity 深度适配**：在默认 `standard` 级别的工作过程卡片中实时展示思考阶段简报（可在设置中开关），原生支持 `update_steps` 与 ACP `plan` 的 `TaskList` 待办清单渲染，并统一识别与折叠 Antigravity 工具调用及 MCP 调用。
 
@@ -16,10 +17,10 @@ Better Paseo Math 是基于 [RoundRedDot 的 Better Paseo](https://github.com/Ro
 
 ## 安装
 
-守护进程所在机器需要 Paseo 0.14.0 或更高版本（侧边对话面板与输入栏集成需 0.16.0+）、Node.js 22 或更高版本及 npm。可从 GitHub 安装 `v1.1.3`：
+守护进程所在机器需要 Paseo 0.14.0 或更高版本（侧边对话面板与输入栏集成需 0.16.0+）、Node.js 22 或更高版本及 npm。可从 GitHub 安装 `v1.2.0`：
 
 ```sh
-paseo plugin add git:EviterLesRoses2/better-paseo-math --ref v1.1.3
+paseo plugin add git:EviterLesRoses2/better-paseo-math --ref v1.2.0
 ```
 
 请保持插件的 Markdown 渲染开启。启用本插件前，请先停用原版 Better Paseo、Math Renderer Plus 以及独立的 Better Sidechat，以避免助手回复渲染器或 `/btw` 命令冲突。

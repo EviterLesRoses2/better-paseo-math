@@ -4,6 +4,8 @@ import { TasksTypography, HOST_FONT as F, HOST_LINE } from "../typography";
 import { usePaseo, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useDeviceTasksPreferences } from "../device-preferences";
+import { ensureLocalHostBridge } from "../host-bridge";
+import { resolveHostApi } from "../hosts";
 import { useTasksLanguage } from "../i18n";
 import { pluginRoot } from "../../components/focus-ring";
 import { textSelectionFill } from "../../components/theme-tokens";
@@ -20,7 +22,7 @@ import { PhoneBoard } from "./phone-board";
 import { BOARD_STRINGS } from "./strings";
 import { useBoard, type BoardLayoutHandlers } from "./use-board";
 import { TaskQuestionDialog } from "../cards/question-dialog";
-import { consumeBoardOpen } from "./params";
+import { consumeBoardOpenTarget } from "./params";
 import { openedTask } from "../data";
 
 /**
@@ -44,14 +46,18 @@ export function TasksBoardScreen(props: PluginScreenProps) {
   const paseo = usePaseo();
   const token = props.params.openRequest;
   useEffect(() => {
-    const agentId = consumeBoardOpen(props.host.id, token);
-    if (!agentId) return;
+    ensureLocalHostBridge(props.host.id);
+  }, [props.host.id]);
+  useEffect(() => {
+    const target = consumeBoardOpenTarget(props.host.id, token);
+    if (!target) return;
     if (!navigation) {
       toast.error(language === "zh" ? "无法打开任务：当前客户端不支持导航" : "Cannot open task: navigation is unavailable in this client");
       return;
     }
-    navigation.openAgent({ agentId });
-    openedTask(paseo, agentId);
+    const { agentId, serverId } = target;
+    navigation.openAgent(serverId && serverId !== props.host.id ? { agentId, serverId } : { agentId });
+    openedTask(resolveHostApi(serverId, props.host.id, paseo), agentId, serverId ?? props.host.id);
   }, [props.host.id, token, navigation, toast, language, paseo]);
   const store = useTasksEnabledStore();
   // Off, as the startup read or the settings page said: say so, and read nothing more.
@@ -97,7 +103,7 @@ function BoardContent(props: PluginScreenProps) {
         <SearchCoverageProvider cancelled={board.searchCancelled} setCancelled={board.setSearchCancelled} cancelText={board.strings.cancelSearch} resumeText={board.strings.resumeSearch} stoppedText={board.strings.searchStopped} status={board.searchStatus} historyLoading={board.searchHistoryLoading} historyError={board.tasks.historyError} retryHistory={board.tasks.clearHistoryError} historyLoadingText={board.strings.historyLoading} historyFailedText={board.strings.historyFailed} query={board.params.query} strings={board.fullConversationSearch ? board.strings.conversationSearchCoverage : board.strings.searchCoverage} fullConversation={board.fullConversationSearch} onFullConversationChange={board.setFullConversationSearch} fullConversationLabel={board.strings.fullConversationSearch} fullConversationShortLabel={board.strings.fullConversationShort} fullConversationHint={board.strings.fullConversationHint(board.fullConversationSearch)}>
           <MenuBoundsContext.Provider value={rootRef}>
             {layout}
-            <TaskQuestionDialog store={board.questionDialog} paseo={board.paseo} cardById={board.cardById} submit={board.submitQuestions} compact={compact} onOpen={board.callbacks.onOpen} theme={props.theme} language={board.language} />
+            <TaskQuestionDialog store={board.questionDialog} paseo={board.paseo} apiForCard={board.apiForCard} cardById={board.cardById} submit={board.submitQuestions} compact={compact} onOpen={board.callbacks.onOpen} theme={props.theme} language={board.language} />
           </MenuBoundsContext.Provider>
         </SearchCoverageProvider>
       </View>

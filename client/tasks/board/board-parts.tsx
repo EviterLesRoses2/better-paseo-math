@@ -15,7 +15,7 @@ import { useTodoSummary } from "../data/todo-summary";
 import { searchTimelineEligible } from "../data/search-first-prompts";
 import { SpinnerRing } from "../cards/status-icon";
 import { tipProps } from "../cards/card-hints";
-import type { LaneId, TaskCard } from "../model";
+import { rawAgentId, type LaneId, type TaskCard } from "../model";
 import { GLYPH_LINE, HAIRLINE, MOTION } from "./board-style";
 import { filterSummary, readFilterOptions } from "./filter-options";
 import type { BoardStrings } from "./strings";
@@ -440,8 +440,13 @@ export function CardCell(props: CardCellProps) {
       register={props.register}
       copy={props.copy ?? false}
       callbacks={props.callbacks ?? board.callbacks}
-      paseo={board.paseo}
-      hostId={board.hostId}
+      paseo={board.apiForCard ? board.apiForCard(card) : board.paseo}
+      hostId={card.hostId ?? board.hostId}
+      boardHostId={board.hostId}
+      stopAvailable={board.stop.canStop ? board.stop.canStop(card) : board.stop.available}
+      readAvailable={board.read.canRead ? board.read.canRead(card) : board.read.available}
+      unreadAvailable={board.unread?.canUnread ? board.unread.canUnread(card) : Boolean(board.unread)}
+      unarchiveAvailable={board.unarchive.canUnarchive ? board.unarchive.canUnarchive(card) : board.unarchive.available}
       visible={board.visible}
       todoOn={board.visible && !card.subagent && !card.closed && board.fields.plan}
       query={query}
@@ -479,6 +484,7 @@ interface CardCellViewProps {
   callbacks: CardCallbacks;
   paseo: BoardController["paseo"];
   hostId: string;
+  boardHostId: string;
   visible: boolean;
   todoOn: boolean;
   /** The board's search, trimmed; empty when it does not search. */
@@ -494,9 +500,13 @@ interface CardCellViewProps {
   setSubtasksExpanded: BoardController["setSubtasksExpanded"];
   permissionButtons: ReturnType<BoardController["buttonsFor"]>;
   stopPhase: ReturnType<BoardController["stop"]["phase"]>;
+  stopAvailable: boolean;
   readPending: boolean;
+  readAvailable: boolean;
   unreadPending: boolean;
+  unreadAvailable: boolean;
   unarchivePending: boolean;
+  unarchiveAvailable: boolean;
   archivePending: boolean;
   highlighted: boolean;
   clock: BoardController["clock"];
@@ -507,7 +517,7 @@ const noSubscription = () => () => {};
 
 const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
   const { card, register, query, searchStatus } = props;
-  const todo = useTodoSummary(props.paseo, card.id, props.todoOn, !props.copy, card.autoReadTimeline === true);
+  const todo = useTodoSummary(props.paseo, rawAgentId(card), props.todoOn, !props.copy, card.autoReadTimeline === true);
   const searchPrompt = useSyncExternalStore(
     query ? searchStatus.subscribe : noSubscription,
     () => query ? searchStatus.prompt(card) : undefined,
@@ -527,10 +537,10 @@ const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
   }, [register, card.id]);
   // Rendered cards only, once per project while the icon is missing; the data layer dedupes the fetch.
   const { requestIcon } = props;
-  const projectId = card.location.projectIcon === null ? card.location.projectId : null;
+  const projectId = card.location.projectIcon === null ? (card.location.rawProjectId ?? card.location.projectId) : null;
   useEffect(() => {
-    if (requestIcon && projectId) requestIcon(projectId);
-  }, [requestIcon, projectId]);
+    if (requestIcon && projectId) requestIcon(projectId, card.hostId);
+  }, [requestIcon, projectId, card.hostId]);
   // The slot is what the lane motion measures; the card inside it is what moves.
   return (
     <View ref={nodeRef} collapsable={false}>
@@ -552,9 +562,13 @@ const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
             onSubtasksExpandedChange={props.setSubtasksExpanded}
             permissionButtons={props.permissionButtons}
             stopPhase={props.stopPhase}
+            stopAvailable={props.stopAvailable}
             readPending={props.readPending}
+            readAvailable={props.readAvailable}
             unreadPending={props.unreadPending}
+            unreadAvailable={props.unreadAvailable}
             unarchivePending={props.unarchivePending}
+            unarchiveAvailable={props.unarchiveAvailable}
             archivePending={props.archivePending}
             focused={props.focused}
             focusId={props.copy ? undefined : `task-card-${card.id}`}
@@ -563,7 +577,9 @@ const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
             clock={props.clock}
             language={props.language}
             animated={props.visible}
-            hostId={props.hostId}
+            hostId={card.hostId ?? props.hostId}
+            boardHostId={props.boardHostId}
+            cardApi={props.paseo}
             {...props.callbacks}
           />
         </EnterOnMount>

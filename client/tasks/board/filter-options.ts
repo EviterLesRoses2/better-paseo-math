@@ -16,6 +16,7 @@ export interface FilterOption {
 }
 
 export interface FilterOptions {
+  hosts?: FilterOption[];
   workspaceGroups: {
     projectId: string;
     projectName: string;
@@ -23,6 +24,8 @@ export interface FilterOptions {
     projectIcon: string | null;
     /** The project's root directory; null for the group of picked workspaces that are gone. */
     projectPath: string | null;
+    hostId?: string;
+    hostLabel?: string;
     items: FilterOption[];
   }[];
   agents: FilterOption[];
@@ -42,12 +45,21 @@ export function readFilterOptions(tasks: TasksHandle, params: BoardParams): Filt
 
 /** The filter menus' options from the data layer, with any selected id that is gone kept so it can be cleared. */
 export function buildFilterOptions(tasks: TasksHandle, params: BoardParams): FilterOptions {
+  const byHost = new Map<string, number>();
   const byWorkspace = new Map<string, number>();
   const byProvider = new Map<string, number>();
   const byLabel = new Map<string, number>();
   const lanes = filterLanes(withSubagentCards(tasks.lanes), { ...EMPTY_FILTERS, hideSubtasks: params.hideSubtasks ?? false });
+  const hostsById = new Map<string, string>();
+  for (const host of tasks.hosts ?? []) {
+    hostsById.set(host.id, host.label);
+  }
   for (const lane of LANE_ORDER) {
     for (const card of lanes[lane].cards) {
+      if (card.hostId) {
+        byHost.set(card.hostId, (byHost.get(card.hostId) ?? 0) + 1);
+        if (!hostsById.has(card.hostId)) hostsById.set(card.hostId, card.hostLabel ?? card.hostId);
+      }
       const workspaceId = card.location.workspaceId;
       if (workspaceId) byWorkspace.set(workspaceId, (byWorkspace.get(workspaceId) ?? 0) + 1);
       byProvider.set(card.provider, (byProvider.get(card.provider) ?? 0) + 1);
@@ -57,6 +69,9 @@ export function buildFilterOptions(tasks: TasksHandle, params: BoardParams): Fil
 
   const groups = new Map<string, FilterOptions["workspaceGroups"][number]>();
   for (const workspace of tasks.workspaces) {
+    if (workspace.hostId && !hostsById.has(workspace.hostId)) {
+      hostsById.set(workspace.hostId, workspace.hostLabel ?? workspace.hostId);
+    }
     let group = groups.get(workspace.projectId);
     if (!group) {
       group = {
@@ -65,6 +80,8 @@ export function buildFilterOptions(tasks: TasksHandle, params: BoardParams): Fil
         projectKey: workspace.projectKey ?? null,
         projectIcon: workspace.projectIcon ?? null,
         projectPath: workspace.projectPath ?? null,
+        hostId: workspace.hostId,
+        hostLabel: workspace.hostLabel,
         items: [],
       };
       groups.set(workspace.projectId, group);
@@ -81,6 +98,17 @@ export function buildFilterOptions(tasks: TasksHandle, params: BoardParams): Fil
   const missing = params.workspaceIds.filter((id) => !known.has(id));
   if (missing.length) {
     groups.set("", { projectId: "", projectName: "—", projectKey: null, projectIcon: null, projectPath: null, items: missing.map((id) => ({ id, label: id, count: 0, on: true })) });
+  }
+
+  const hostIds = params.hostIds ?? [];
+  const hosts: FilterOption[] = [...hostsById].map(([id, label]) => ({
+    id,
+    label,
+    count: byHost.get(id) ?? 0,
+    on: hostIds.includes(id),
+  }));
+  for (const id of hostIds) {
+    if (!hosts.some((host) => host.id === id)) hosts.push({ id, label: id, count: 0, on: true });
   }
 
   const agents: FilterOption[] = tasks.providers.map((provider) => ({
@@ -100,7 +128,7 @@ export function buildFilterOptions(tasks: TasksHandle, params: BoardParams): Fil
   }));
   for (const name of params.labels) if (!labels.some((label) => label.id === name)) labels.push({ id: name, label: name, color: fallbackLabelColor(name), count: 0, on: true });
 
-  return { workspaceGroups: [...groups.values()], agents, labels };
+  return { hosts, workspaceGroups: [...groups.values()], agents, labels };
 }
 
 /** A project as one filter option: on while every one of its workspaces is picked. */
@@ -156,6 +184,7 @@ export function distinctLabels(items: FilterOption[], workspaces: readonly { id:
 
 /** The options a menu, the filter sheet or the sidebar's groups list. */
 export interface ShownFilterOptions {
+  hosts?: FilterOption[];
   workspaceGroups: FilterOptions["workspaceGroups"];
   projects: ProjectOption[];
   agents: FilterOption[];
@@ -169,10 +198,12 @@ export interface ShownFilterOptions {
  * options, so picking one still picks the workspaces that are not listed.
  */
 export function shownFilterOptions(options: FilterOptions, showEmpty: boolean): ShownFilterOptions {
+  const hosts = options.hosts ?? [];
   const projects = projectOptions(options);
-  if (showEmpty) return { workspaceGroups: options.workspaceGroups, projects, agents: options.agents, labels: options.labels };
+  if (showEmpty) return { hosts, workspaceGroups: options.workspaceGroups, projects, agents: options.agents, labels: options.labels };
   const busy = (option: FilterOption) => option.count > 0 || option.on;
   return {
+    hosts: hosts.filter(busy),
     workspaceGroups: options.workspaceGroups.flatMap((group) => {
       const items = group.items.filter(busy);
       return items.length ? [{ ...group, items }] : [];
@@ -213,10 +244,10 @@ export interface ActiveChip {
   color?: string | null;
 }
 
-export type ChipGroupKind = "workspace" | "label" | "agent";
+export type ChipGroupKind = "host" | "workspace" | "label" | "agent";
 
 /** What a filter picks, as the folded chips and the sidebar's groups count it. */
-export type FilterUnit = "agent" | "project" | "workspace" | "label";
+export type FilterUnit = "host" | "agent" | "project" | "workspace" | "label";
 
 /**
  * Agent, Labels, Project, Workspace. The filter bar, the sidebar's tabs,
@@ -227,6 +258,7 @@ export const FILTER_GROUP_ORDER = ["agent", "label", "project", "workspace"] as 
 
 /** Each unit's Lucide icon, the same in the filter buttons, folded chips, chip menus and the sidebar's groups. */
 export const FILTER_ICONS: Readonly<Record<FilterUnit, string>> = {
+  host: "Server",
   agent: "Bot",
   project: "FolderKanban",
   workspace: "FolderGit2",
@@ -257,7 +289,15 @@ export interface ChipGroup {
 
 export function activeChips(params: BoardParams, defaults: BoardDefaults, options: FilterOptions, strings: BoardStrings): ActiveChip[] {
   const name = (list: FilterOption[], id: string) => list.find((option) => option.id === id)?.label ?? id;
+  const hostOptions = options.hosts ?? [];
   const chips: ActiveChip[] = [
+    ...(params.hostIds ?? []).map((id) => ({
+      key: `host:${id}`,
+      kind: strings.host,
+      value: name(hostOptions, id),
+      group: "host" as const,
+      clear: (p: BoardParams) => ({ ...p, hostIds: toggleItem(p.hostIds ?? [], id) }),
+    })),
     ...params.labels.map((id) => ({
       key: `label:${id}`,
       kind: strings.labels,
@@ -382,6 +422,7 @@ function groupCounts(kind: ChipGroupKind, chips: readonly ActiveChip[]): ChipGro
 
 function groupLabel(kind: ChipGroupKind, chips: readonly ActiveChip[], strings: BoardStrings): string {
   const units = strings.selectedUnits;
+  if (kind === "host") return strings.selected([units.host(chips.length)]);
   if (kind === "label") return strings.selected([units.label(chips.length)]);
   if (kind === "agent") return strings.selected([units.agent(chips.length)]);
   const projects = chips.filter((chip) => chip.unit === "project").length;
@@ -391,14 +432,16 @@ function groupLabel(kind: ChipGroupKind, chips: readonly ActiveChip[], strings: 
 
 /** "Clear filters": no selections, switches and window back to the settings. */
 export function clearedParams(params: BoardParams): BoardParams {
-  return { ...params, query: "", workspaceIds: [], providers: [], labels: [], hideSubtasks: null, doneWindow: null };
+  return { ...params, query: "", hostIds: [], workspaceIds: [], providers: [], labels: [], hideSubtasks: null, doneWindow: null };
 }
 
-/** What a card's menu can filter the board to: its agent, its workspace or its project. */
-export type CardFilterKind = "agent" | "workspace" | "project";
+/** What a card's menu can filter the board to: its host, agent, workspace or project. */
+export type CardFilterKind = "host" | "agent" | "workspace" | "project";
 
-/** Per kind: null when the card lacks the value (no workspace, a project Paseo does not list), else whether the board shows only it now. */
-export type CardFilterState = Record<CardFilterKind, boolean | null>;
+/** Per kind: null/undefined when the card lacks the value (or only one host is active), else whether the board shows only it now. */
+export type CardFilterState = Record<Exclude<CardFilterKind, "host">, boolean | null> & {
+  host?: boolean | null;
+};
 
 /** The workspace ids "Only this project" picks: every workspace of the card's project, as a project filter does. */
 function projectWorkspaceIds(card: TaskCard, workspaces: readonly WorkspaceOption[]): string[] {
@@ -409,18 +452,35 @@ function projectWorkspaceIds(card: TaskCard, workspaces: readonly WorkspaceOptio
 const sameSet = (list: readonly string[], ids: readonly string[]): boolean =>
   ids.length > 0 && list.length === ids.length && ids.every((id) => list.includes(id));
 
-function cardFilterValue(card: TaskCard, workspaces: readonly WorkspaceOption[], by: CardFilterKind): { key: "providers" | "workspaceIds"; ids: string[] } {
+function cardFilterValue(card: TaskCard, workspaces: readonly WorkspaceOption[], by: CardFilterKind): { key: "hostIds" | "providers" | "workspaceIds"; ids: string[] } {
+  if (by === "host") return { key: "hostIds", ids: card.hostId ? [card.hostId] : [] };
   if (by === "agent") return { key: "providers", ids: card.provider ? [card.provider] : [] };
   if (by === "workspace") return { key: "workspaceIds", ids: card.location.workspaceId ? [card.location.workspaceId] : [] };
   return { key: "workspaceIds", ids: projectWorkspaceIds(card, workspaces) };
 }
 
-export function cardFilterState(params: BoardParams, card: TaskCard, workspaces: readonly WorkspaceOption[]): CardFilterState {
+export function cardFilterState(
+  params: BoardParams,
+  card: TaskCard,
+  workspaces: readonly WorkspaceOption[],
+  hosts?: readonly { id: string }[],
+): CardFilterState {
   const state = (by: CardFilterKind) => {
     const { key, ids } = cardFilterValue(card, workspaces, by);
-    return ids.length ? sameSet(params[key], ids) : null;
+    return ids.length ? sameSet(params[key] ?? [], ids) : null;
   };
-  return { agent: state("agent"), workspace: state("workspace"), project: state("project") };
+  let hostCount = hosts?.length ?? 0;
+  if (hosts === undefined) {
+    const distinct = new Set<string>();
+    for (const workspace of workspaces) if (workspace.hostId) distinct.add(workspace.hostId);
+    if (card.hostId) distinct.add(card.hostId);
+    hostCount = distinct.size;
+  }
+  const selectedHostIds = params.hostIds ?? [];
+  const hostState = card.hostId && (hostCount > 1 || selectedHostIds.length > 0)
+    ? sameSet(selectedHostIds, [card.hostId])
+    : null;
+  return { host: hostState, agent: state("agent"), workspace: state("workspace"), project: state("project") };
 }
 
 /**
@@ -432,5 +492,6 @@ export function cardFilterState(params: BoardParams, card: TaskCard, workspaces:
 export function filterToCard(params: BoardParams, card: TaskCard, workspaces: readonly WorkspaceOption[], by: CardFilterKind): BoardParams {
   const { key, ids } = cardFilterValue(card, workspaces, by);
   if (!ids.length) return params;
-  return { ...params, [key]: sameSet(params[key], ids) ? [] : ids };
+  const current = params[key] ?? [];
+  return { ...params, [key]: sameSet(current, ids) ? [] : ids };
 }

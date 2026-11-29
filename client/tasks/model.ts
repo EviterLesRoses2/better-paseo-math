@@ -67,6 +67,10 @@ export interface TaskLocation {
   /** The icon's theme colour (`#rrggbb`) when the server could read it; absent or null otherwise. */
   projectIconColor?: string | null;
   workspaceId: string | null;
+  /** Original daemon workspace id before cross-host disambiguation, if any. */
+  rawWorkspaceId?: string | null;
+  /** Original daemon project id before cross-host disambiguation, if any. */
+  rawProjectId?: string | null;
   /** Null when equal to the project name or the task title (spec: 去重). */
   workspaceName: string | null;
   /** Raw display title (`title`, `name`, or placement name), before deduplication. */
@@ -220,6 +224,12 @@ export interface TaskChild {
 export interface TaskCard {
   availability?: TaskAvailability;
   id: string;
+  /** Original daemon agent id before cross-host disambiguation, if any. */
+  agentId?: string;
+  /** Owning host id when known. */
+  hostId?: string;
+  /** Owning host display label when known. */
+  hostLabel?: string;
   /** A new agent created by a Paseo schedule. */
   scheduled?: boolean;
   /** The agent's title, else a fallback such as the first prompt line or "Untitled". */
@@ -285,6 +295,11 @@ export interface TaskCard {
   subagent?: { subtitle: string | null; type?: string | null };
 }
 
+/** The daemon's own agent id for a card, unaffected by cross-host key prefixes. */
+export function rawAgentId(card: Pick<TaskCard, "id" | "agentId">): string {
+  return card.agentId ?? card.id;
+}
+
 /**
  * Its tab opens in Paseo. An archived task does not: a plugin's `openAgent`
  * cannot pin the tab (Paseo 0.12), so the workspace drops it as soon as it
@@ -326,6 +341,7 @@ export interface BoardCounts {
 /** Board filters; travel in the screen's params (string → string). */
 export interface BoardFilters {
   query: string;
+  hostIds?: string[];
   workspaceIds: string[];
   providers: string[];
   labels: string[];
@@ -334,6 +350,7 @@ export interface BoardFilters {
 
 export const EMPTY_FILTERS: BoardFilters = {
   query: "",
+  hostIds: [],
   workspaceIds: [],
   providers: [],
   labels: [],

@@ -9,11 +9,14 @@ import type { PaseoApi } from "@getpaseo/client";
 import { DEFAULT_TASKS_SETTINGS, TASKS_SETTINGS, effectiveCard, type CardSettings, type LaneWidth, type TasksSettings } from "../../../shared/tasks-settings";
 import { permissionButtons, respondToPermission, useArchiveControl, useReadControl, useStopControl, useUnarchiveControl, useUnreadControl, type ArchiveControl, type PermissionButton, type ReadControl, type StopControl, type UnarchiveControl, type UnreadControl } from "../actions";
 import type { CardCallbacks, TaskClock } from "../cards";
-import { filterLanes, openedTask, setTasksArchivedLane, useTasks, withSubagentCards, type TasksHandle } from "../data";
+import { filterLanes, openedTask, setTasksArchivedLane, withSubagentCards, type TasksHandle } from "../data";
+import { stripHostScopePrefix, useMultiHostTasks } from "../data/multi-host";
 import { useSearchFirstPrompts, retrySearchPrompt, type SearchCoverageControl } from "../data/search-first-prompts";
 import { useSearchConversations } from "../data/search-conversations";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
-import { LANE_ORDER, boardLaneOrder, opensInPaseo, turnRunning, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskPermission } from "../model";
+import { ensureLocalHostBridge } from "../host-bridge";
+import { useOnlineHosts, type OnlineHostsState } from "../hosts";
+import { LANE_ORDER, boardLaneOrder, opensInPaseo, rawAgentId, turnRunning, type BoardFilters, type LaneId, type LaneModel, type TaskCard, type TaskPermission } from "../model";
 import { useDeviceTasksPreferences } from "../device-preferences";
 import { DEFAULT_CARD_TITLE_LINES, type CardTitleLineCount } from "../device-store";
 import { MOTION } from "./board-style";
@@ -22,6 +25,7 @@ import { lingerBoard } from "./prefetch";
 import { cardFilterState, clearedParams, filterToCard } from "./filter-options";
 import { encodeSort, nameCompare, sortLaneCards } from "./sort";
 import {
+  UNIFIED_SESSION_KEY,
   boardClearCount,
   decodeBoardParams,
   encodeBoardParams,
@@ -44,8 +48,12 @@ import { submitQuestion } from "../actions/submit-question";
 
 /** What both layouts share: settings, data after the filters, the clock, and the card callbacks. */
 export interface BoardController {
-  /** The host the board shows; the cards key project icon colours by it, as Paseo's sidebar does. */
+  /** The primary host the board shows; individual cards may carry their own `card.hostId`. */
   hostId: string;
+  /** Online/offline hosts known to the client when the board runs. */
+  hosts?: OnlineHostsState;
+  /** Resolve the Paseo API client owning a card. */
+  apiForCard?(card: TaskCard): PaseoApi;
   language: TasksLanguage;
   strings: BoardStrings;
   settings: TasksSettings;
@@ -118,7 +126,7 @@ export interface BoardController {
   submitQuestions(state: QuestionDialogState): Promise<void>;
   buttonsFor(card: TaskCard): PermissionButton[];
   /** Fetch a rendered card's project icon; undefined when the field is off. */
-  requestIcon: ((projectId: string) => void) | undefined;
+  requestIcon: ((projectId: string, hostId?: string) => void) | undefined;
   highlighted: string | null;
   highlight(agentId: string): void;
   toastMessage(message: string): void;
@@ -200,15 +208,34 @@ export function restoredStops(
   own: ReadonlySet<string>,
   restored: ReadonlyMap<string, string>,
   byId: ReadonlyMap<string, TaskCard>,
+  primaryHostId?: string,
 ): ReadonlySet<string> {
   let out: Set<string> | null = null;
-  for (const [agentId, stoppedAt] of restored) {
-    if (own.has(agentId)) continue;
-    const card = byId.get(agentId);
-    if (!card) continue;
+  for (const [key, stoppedAt] of restored) {
+    let card = byId.get(key);
+    let targetId = key;
+    if (!card) {
+      const separator = key.indexOf("::");
+      if (separator >= 0) {
+        const targetHostId = key.slice(0, separator);
+        const rawId = key.slice(separator + 2);
+        const rawMatch = byId.get(rawId);
+        if (rawMatch && rawMatch.hostId === targetHostId) {
+          card = rawMatch;
+          targetId = rawMatch.id;
+        }
+      } else if (primaryHostId) {
+        const scopedMatch = byId.get(`${primaryHostId}::${key}`);
+        if (scopedMatch && scopedMatch.hostId === primaryHostId) {
+          card = scopedMatch;
+          targetId = scopedMatch.id;
+        }
+      }
+    }
+    if (!card || own.has(targetId)) continue;
     const prompted = card.timing.lastUserMessageAt ? Date.parse(card.timing.lastUserMessageAt) : Number.NaN;
     if (Number.isFinite(prompted) && prompted > Date.parse(stoppedAt)) continue;
-    (out ??= new Set(own)).add(agentId);
+    (out ??= new Set(own)).add(targetId);
   }
   return out ?? own;
 }
@@ -226,9 +253,19 @@ export function useBoard(
 ): BoardController {
   const home = useHomeDirectory();
   const hostId = props.host.id;
+  const hostLabel = props.host.label || hostId;
   const language = useTasksLanguage();
   const strings = BOARD_STRINGS[language];
   const paseo = usePaseo();
+  useEffect(() => {
+    ensureLocalHostBridge(hostId);
+  }, [hostId]);
+  const onlineHosts = useOnlineHosts({ id: hostId, label: hostLabel }, paseo);
+  const onlineHostsRef = useRef(onlineHosts);
+  onlineHostsRef.current = onlineHosts;
+  const sessionKey = onlineHosts.online.length > 1 ? UNIFIED_SESSION_KEY : hostId;
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
   const hostToast = useToast();
   const [notice, setNotice] = useState<BoardNotice | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -261,19 +298,19 @@ export function useBoard(
   // Opened with params (a deep link, the sidebar, the Command Center): those;
   // else what this board showed last in this session.
   const [storedParams, setParamsState] = useState<BoardParams>(() =>
-    restoreBoardRoute(hostId, props.params),
+    restoreBoardRoute(sessionKey, props.params),
   );
   const routeKey = JSON.stringify(encodeBoardParams(decodeBoardParams(props.params)));
   useEffect(() => {
     if (routeKey === "{}") return;
     const route = JSON.parse(routeKey) as Record<string, string>;
-    const next = restoreBoardRoute(hostId, route);
+    const next = restoreBoardRoute(sessionKeyRef.current, route);
     // An explicit legacy deep link is a local choice, never a daemon settings write.
     const hideSubtasks = decodeBoardParams(route).hideSubtasks;
     if (hideSubtasks !== null && device.ready) void updateDevice({ hideSubtasks }).catch((error: unknown) => latest.current.toast.error(errorText(error)));
     setParamsState((current) => (JSON.stringify(encodeBoardParams(current)) === routeKey ? current : next));
   }, [hostId, routeKey, device.ready, updateDevice]);
-  useEffect(() => rememberBoardParams(hostId, { ...storedParams, hideSubtasks: null }), [hostId, storedParams]);
+  useEffect(() => rememberBoardParams(sessionKey, { ...storedParams, hideSubtasks: null }), [sessionKey, storedParams]);
   const params = useMemo(() => ({ ...storedParams, hideSubtasks: settings.board.hideSubtasks }), [storedParams, settings.board.hideSubtasks]);
   const paramsRef = useRef(params);
   paramsRef.current = params;
@@ -283,13 +320,13 @@ export function useBoard(
       void updateDevice({ hideSubtasks: next.hideSubtasks }).catch((error: unknown) => latest.current.toast.error(errorText(error)));
     }
     paramsRef.current = { ...next, hideSubtasks: next.hideSubtasks ?? paramsRef.current.hideSubtasks };
-    rememberBoardRoute(hostId, JSON.parse(routeKey) as Record<string, string>, next);
+    rememberBoardRoute(sessionKeyRef.current, JSON.parse(routeKey) as Record<string, string>, next);
     setParamsState({ ...next, hideSubtasks: null });
-  }, [hostId, routeKey, updateDevice]);
+  }, [routeKey, updateDevice]);
 
   // The sidebar's hidden-task dialog cannot pass new params to an open screen;
   // its clear request arrives here and is applied once per request.
-  const clearRequest = useSyncExternalStore(subscribeBoardParams, () => boardClearCount(hostId), () => boardClearCount(hostId));
+  const clearRequest = useSyncExternalStore(subscribeBoardParams, () => boardClearCount(sessionKey), () => boardClearCount(sessionKey));
   const appliedClear = useRef(clearRequest);
   useEffect(() => {
     if (clearRequest === appliedClear.current) return;
@@ -310,7 +347,12 @@ export function useBoard(
   // Closed, the board's data stays warm a while, so a quick reopen sends nothing.
   // After a reconnect the last cards stand in until the store is ready.
   const visible = useBoardVisible(rootRef, compact);
-  const availability = useTaskAvailability(useCarriedTasks(hostId, options, useTasks(paseo, options, lingerBoard)), visible, hostId);
+  const availability = useTaskAvailability(
+    useCarriedTasks(sessionKey, options, useMultiHostTasks(onlineHosts, options, lingerBoard)),
+    visible,
+    hostId,
+    onlineHosts,
+  );
   const tasks = availability.tasks;
   const searchHistoryLoading = useSearchHistory(tasks, filters.query, visible, searchCancelled);
   useEffect(() => {
@@ -349,24 +391,66 @@ export function useBoard(
   // Whether an agent still runs or waits, for the stop's check that it took.
   const byIdRef = useRef(tasks.byId);
   byIdRef.current = tasks.byId;
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const apiForCard = useCallback((card: Pick<TaskCard, "hostId"> | undefined) => {
+    const cardHostId = card?.hostId;
+    if (!cardHostId) return paseo;
+    const fromTasks = tasksRef.current?.apiForHost?.(cardHostId);
+    if (fromTasks) return fromTasks;
+    return onlineHostsRef.current.online.find((entry) => entry.serverId === cardHostId)?.api ?? paseo;
+  }, [paseo]);
+  const resolveBoardCard = useCallback((id: string) => byIdRef.current.get(id) ?? subagentCardsRef.current.get(id), []);
+  const hostIdFor = useCallback((id: string): string | undefined => {
+    const direct = resolveBoardCard(id);
+    if (direct?.hostId) return direct.hostId;
+    for (const candidate of byIdRef.current.values()) {
+      if (candidate.parent?.id === id && candidate.hostId) return candidate.hostId;
+    }
+    return undefined;
+  }, [resolveBoardCard]);
   const isActive = useCallback((agentId: string) => {
     const card = byIdRef.current.get(agentId);
     return card !== undefined && (turnRunning(card) || card.lane === "needs_input");
   }, []);
-  const stop = useStopControl({ cardById: (id) => byIdRef.current.get(id), isActive, toast });
+  const stop = useStopControl({ cardById: resolveBoardCard, isActive, toast, hosts: onlineHosts, primaryHostId: hostId });
   const isReadable = useCallback((agentId: string) => byIdRef.current.get(agentId)?.readable === true, []);
   const afterMarks = useCallback(() => {
     latest.current.tasks.refreshReads();
     latest.current.tasks.refreshUnreads();
   }, []);
-  const read = useReadControl({ isReadable, onRead: afterMarks, toast });
-  const unread = useUnreadControl({ onUnread: afterMarks, toast });
+  const read = useReadControl({ isReadable, onRead: afterMarks, toast, hosts: onlineHosts, primaryHostId: hostId });
+  const unread = useUnreadControl({ onUnread: afterMarks, toast, primaryHostId: hostId });
   const reconcileRead = read.reconcile;
   // Unarchive runs through the same CLI as Stop.
   const verifyUnarchive = useCallback((agentId: string) => latest.current.tasks.refreshParent(agentId), []);
-  const unarchive = useUnarchiveControl({ available: stop.available, verify: verifyUnarchive, toast });
-  const archive = useArchiveControl({ paseo, toast });
-  const titleUpdates = useTitleUpdateControl(paseo);
+  const primaryStopAvailable = useMemo(
+    () => (stop.canStop ? stop.canStop({ hostId } as TaskCard) : stop.available),
+    [stop, hostId],
+  );
+  const unarchive = useUnarchiveControl({
+    available: stop.available,
+    primaryAvailable: primaryStopAvailable,
+    verify: verifyUnarchive,
+    toast,
+    hosts: onlineHosts,
+    primaryHostId: hostId,
+    cardById: resolveBoardCard,
+    hostIdFor,
+  });
+  const archive = useArchiveControl({ paseo, toast, cardById: resolveBoardCard, apiForCard });
+  const titleUpdates = useTitleUpdateControl(paseo, "apply", {
+    primaryHostId: hostId,
+    cardById: resolveBoardCard,
+    apiForCard,
+    hostIdFor,
+    rawIdFor: (id) => {
+      const card = resolveBoardCard(id);
+      if (card) return rawAgentId(card);
+      const targetHost = hostIdFor(id);
+      return targetHost ? stripHostScopePrefix(id, targetHost) : id;
+    },
+  });
   // Follow automatic titles while their source tasks are running.
   const titleSettings = useSettings(TITLE_GENERATION_SETTINGS);
   const automaticTitles = titleSettings.status === "ready" && titleSettings.values.afterFirstReply;
@@ -377,7 +461,10 @@ export function useBoard(
     for (const [id, card] of tasks.byId) if (turnRunning(card)) running.add(id);
     if (turnsRunning.current) {
       for (const id of running) {
-        if (!turnsRunning.current.has(id) && automaticTitles) titleUpdates.attach(id);
+        const card = tasks.byId.get(id);
+        if (!turnsRunning.current.has(id) && automaticTitles && (!card || titleUpdates.canUpdate?.(card) !== false)) {
+          titleUpdates.attach(id);
+        }
       }
       // Filtered subscriptions can remove a card before its next snapshot arrives.
       for (const id of turnsRunning.current) if (!tasks.byId.has(id)) running.add(id);
@@ -389,11 +476,11 @@ export function useBoard(
   const titleLanes = useMemo(() => holdRevealingTitles(previousTitleLanes.current, tasks.lanes, revealingTitles), [tasks.lanes, revealingTitles]);
   previousTitleLanes.current = titleLanes;
   const { stoppedManually, noteRunning, reconcile, restored } = stop;
-  const stoppedIds = useMemo(() => restoredStops(stoppedManually, restored, tasks.byId), [stoppedManually, restored, tasks.byId]);
+  const stoppedIds = useMemo(() => restoredStops(stoppedManually, restored, tasks.byId, hostId), [stoppedManually, restored, tasks.byId, hostId]);
   // Every card the board can draw: the store's, with a card for each provider subagent.
   const unfiltered = useMemo(() => withSubagentCards(withStopReasons(titleLanes, stoppedIds, strings.stoppedManually)), [titleLanes, stoppedIds, strings.stoppedManually]);
   const [fullConversationSearch, setFullConversationSearchState] = useState(false);
-  const firstPrompts = useSearchFirstPrompts(paseo, unfiltered, filters.query, !searchCancelled && !fullConversationSearch);
+  const firstPrompts = useSearchFirstPrompts(paseo, unfiltered, filters.query, !searchCancelled && !fullConversationSearch, apiForCard);
   const conversations = useSearchConversations(paseo, unfiltered, fullConversationSearch ? filters.query : "", !searchCancelled);
   const search = fullConversationSearch ? conversations : firstPrompts;
   const filtered = useMemo(() => filterLanes(unfiltered, filters, search.messages, home), [unfiltered, filters, search.messages, home]);
@@ -445,8 +532,8 @@ export function useBoard(
   }, []);
 
   // Callbacks read the latest values through a ref, so the memoized cards see stable functions.
-  const latest = useRef({ props, paseo, toast, stop, read, unread, unarchive, archive, strings, tasks, lanes, availability, language, fullConversationSearch, search });
-  latest.current = { props, paseo, toast, stop, read, unread, unarchive, archive, strings, tasks, lanes, availability, language, fullConversationSearch, search };
+  const latest = useRef({ props, paseo, onlineHosts, toast, stop, read, unread, unarchive, archive, strings, tasks, lanes, availability, language, fullConversationSearch, search, apiForCard });
+  latest.current = { props, paseo, onlineHosts, toast, stop, read, unread, unarchive, archive, strings, tasks, lanes, availability, language, fullConversationSearch, search, apiForCard };
   const setFullConversationSearch = useCallback((on: boolean) => {
     setFullConversationSearchState(on);
     latest.current.toast.show(latest.current.strings.fullConversationToast(on));
@@ -466,11 +553,12 @@ export function useBoard(
     void updateDevice({ laneWidth: width }).catch(() => latest.current.toast.error(latest.current.strings.laneWidth.saveFailed));
   }, [updateDevice]);
   const setShowArchived = useCallback((on: boolean) => {
+    const apis = latest.current.onlineHosts.online.map((entry) => entry.api).filter((api): api is PaseoApi => api !== null);
     // `useTasks` follows the setting afterwards and finds the lane already switched.
-    setTasksArchivedLane(latest.current.paseo, on);
+    for (const api of apis) setTasksArchivedLane(api, on);
     void updateDevice({ showArchived: on }).catch(() => {
       // The setting kept its old value, which the switch showed: the lane goes back to it.
-      setTasksArchivedLane(latest.current.paseo, !on);
+      for (const api of apis) setTasksArchivedLane(api, !on);
       latest.current.toast.error(latest.current.strings.archivedLane.saveFailed);
     });
   }, [updateDevice]);
@@ -497,12 +585,13 @@ export function useBoard(
   const historicalParentsRef = useRef(historicalParents);
   historicalParentsRef.current = historicalParents;
   // Stable, reading the refs, so a lane's memo does not draw it again for it.
-  const cardById = useCallback((id: string) => historicalParentsRef.current.get(id) ?? byIdRef.current.get(id) ?? subagentCardsRef.current.get(id), []);
+  const cardById = useCallback((id: string) => historicalParentsRef.current.get(id) ?? resolveBoardCard(id), [resolveBoardCard]);
   const toastMessage = useCallback((message: string) => latest.current.toast.show(message), []);
   const open = useCallback((id: string) => {
     // A provider subagent has no tab: its card opens its parent's, where Paseo lists it.
-    const agentId = subagentCardsRef.current.get(id)?.parent?.id ?? id;
-    const card = byIdRef.current.get(agentId);
+    const sourceCard = subagentCardsRef.current.get(id);
+    const boardAgentId = sourceCard?.parent?.id ?? id;
+    const card = byIdRef.current.get(boardAgentId);
     // The cards hide Open on an archived task; this catches the keyboard and anything else.
     if (card && !opensInPaseo(card)) {
       latest.current.toast.show(latest.current.strings.archivedLane.cannotOpen);
@@ -510,17 +599,26 @@ export function useBoard(
     }
     const navigation = latest.current.props.navigation;
     if (!navigation) return;
-    navigation.openAgent({ agentId });
+    const targetHostId = card?.hostId ?? sourceCard?.hostId;
+    const rawId = card ? rawAgentId(card) : (targetHostId ? stripHostScopePrefix(boardAgentId, targetHostId) : boardAgentId);
+    navigation.openAgent(targetHostId && targetHostId !== hostId ? { agentId: rawId, serverId: targetHostId } : { agentId: rawId });
     // Opened is seen: a task marked unread does not stay in review.
-    openedTask(latest.current.paseo, agentId);
-  }, []);
-  const requestProjectIcon = useCallback((projectId: string) => latest.current.tasks.requestProjectIcon(projectId), []);
+    openedTask(latest.current.apiForCard(card ?? sourceCard), rawId, targetHostId ?? hostId);
+  }, [hostId]);
+  const requestProjectIcon = useCallback((projectId: string, targetHostId?: string) => latest.current.tasks.requestProjectIcon(projectId, targetHostId), []);
   const buttonsFor = useCallback((card: TaskCard) => buttonsIn(card, language), [language]);
   const hasNavigation = props.navigation !== undefined;
   const questionDialog = useMemo(() => questionDialogStore(paseo).fork(), [paseo]);
   const submitQuestions = useCallback(async (state: QuestionDialogState) => {
     const current = latest.current;
-    await submitQuestion(current.paseo, state, current.language, (id) => latest.current.paseo === current.paseo ? latest.current.tasks.byId.get(id) : undefined, (id) => current.availability.check(id, "permission"));
+    await submitQuestion(
+      current.paseo,
+      state,
+      current.language,
+      (id) => latest.current.paseo === current.paseo ? latest.current.tasks.byId.get(id) : undefined,
+      (id) => current.availability.check(id, "permission"),
+      current.apiForCard,
+    );
   }, []);
   const stopAvailable = stop.available;
   const readAvailable = read.available;
@@ -533,7 +631,7 @@ export function useBoard(
           void conversations.status.retryCard(card);
           return;
         }
-        void retrySearchPrompt(latest.current.paseo, card, cardById);
+        void retrySearchPrompt(latest.current.paseo, card, cardById, undefined, () => true, latest.current.apiForCard);
       },
       onOpen: hasNavigation ? open : undefined,
       onReveal: (agentId, parentId) => {
@@ -567,14 +665,14 @@ export function useBoard(
         const requestId = card.permission?.requestId;
         if (!requestId) return;
         write(card.id, "permission", () => {
-          void respondToPermission(latest.current.paseo, card.id, button, requestId).catch((error: unknown) =>
+          void respondToPermission(latest.current.apiForCard(card), rawAgentId(card), button, requestId).catch((error: unknown) =>
             latest.current.toast.error(latest.current.strings.answerFailed(errorText(error))),
           );
         });
       },
       onDetails: (card) => handlers.current?.details(card),
       onFilter: (card, by) => setParams((current) => filterToCard(current, card, latest.current.tasks.workspaces, by)),
-      filterState: (card) => cardFilterState(paramsRef.current, card, latest.current.tasks.workspaces),
+      filterState: (card) => cardFilterState(paramsRef.current, card, latest.current.tasks.workspaces, latest.current.tasks.hosts),
     }),
     [hasNavigation, stopAvailable, readAvailable, unarchiveAvailable, open, handlers, setParams, titleUpdates, write, cardById, conversations.status, questionDialog],
   );
@@ -585,6 +683,8 @@ export function useBoard(
 
   const board = {
     hostId,
+    hosts: onlineHosts,
+    apiForCard,
     language,
     strings,
     settings,

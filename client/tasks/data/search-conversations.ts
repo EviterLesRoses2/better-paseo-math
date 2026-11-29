@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { PaseoApi } from "@getpaseo/client";
 import type { ConversationCursor, ConversationSearchInput, ConversationSearchPage } from "../../../shared/conversation-search";
-import { LANE_ORDER, type LaneId, type LaneModel, type TaskCard } from "../model";
+import { getHostBridge, localHostId } from "../host-bridge";
+import { LANE_ORDER, rawAgentId, type LaneId, type LaneModel, type TaskCard } from "../model";
 import { taskSearchText } from "./search";
 import { searchTimelineEligible, type SearchCoverageControl, type SearchPrompt } from "./search-first-prompts";
 
 type Loader = (input: ConversationSearchInput) => Promise<ConversationSearchPage>;
+type LoaderWithCard = (input: ConversationSearchInput, card: TaskCard) => Promise<ConversationSearchPage>;
 let loader: Loader | null = null;
 export function setConversationSearchLoader(next: Loader | null): void { loader = next; }
 
@@ -15,7 +17,10 @@ const EMPTY_MESSAGES = new Map<string, string>();
 type RecordState = { key: string; prompt: SearchPrompt; cursor?: ConversationCursor; retrying: boolean };
 
 /** Only the current query's statuses, cursors and one bounded excerpt per task survive a page. */
-export function createConversationSearch(load: Loader): SearchCoverageControl & {
+export function createConversationSearch(
+  load: Loader,
+  options?: { loadWithCard?: LoaderWithCard },
+): SearchCoverageControl & {
   configure(cards: readonly TaskCard[], query: string): void;
   messages(): ReadonlyMap<string, string>;
   query(): string;
@@ -58,7 +63,10 @@ export function createConversationSearch(load: Loader): SearchCoverageControl & 
     const request = Promise.resolve().then(() => {
       if (generation !== run || query !== currentQuery || records.get(id) !== record) return null;
       const remaining = currentQuery.split(/\s+/).filter((word) => !taskSearchText(card).includes(word)).join(" ");
-      return load({ agentId: id, ...(card.subagent ? { parentAgentId: card.parent!.id } : {}), query: remaining || currentQuery, ...(record.cursor ? { cursor: record.cursor } : {}) });
+      const parent = card.subagent ? cards.get(card.parent?.id ?? "") : undefined;
+      const parentAgentId = card.subagent ? (parent ? rawAgentId(parent) : card.parent!.id) : undefined;
+      const input: ConversationSearchInput = { agentId: rawAgentId(card), ...(parentAgentId ? { parentAgentId } : {}), query: remaining || currentQuery, ...(record.cursor ? { cursor: record.cursor } : {}) };
+      return options?.loadWithCard ? options.loadWithCard(input, card) : load(input);
     }).then((page) => {
       if (!page) return;
       if (generation !== run || query !== currentQuery || records.get(id) !== record) return;
@@ -152,10 +160,17 @@ const stores = new WeakMap<object, ReturnType<typeof createConversationSearch>>(
 export function conversationSearchFor(api: PaseoApi) {
   let store = stores.get(api);
   if (!store) {
-    store = createConversationSearch((input) => {
+    const run = (input: ConversationSearchInput, card?: TaskCard) => {
+      const hostId = card?.hostId;
+      const bridge = hostId ? getHostBridge(hostId) : null;
+      if (bridge) return bridge.conversationSearch(input);
+      if (hostId && localHostId() !== null && hostId !== localHostId()) {
+        return Promise.resolve({ match: null, nextCursor: null, unavailable: true, error: null });
+      }
       if (!loader) return Promise.reject(new Error("No conversation search loader."));
       return loader(input);
-    });
+    };
+    store = createConversationSearch(run, { loadWithCard: (input, card) => run(input, card) });
     stores.set(api, store);
   }
   return store;

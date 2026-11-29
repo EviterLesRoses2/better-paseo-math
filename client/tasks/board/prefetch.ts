@@ -29,34 +29,40 @@ export const INTENT_GRACE_MS = 10_000;
 export const HOVER_INTENT_MS = 80;
 export const BOARD_LINGER_MS = 30_000;
 
+function apiList(paseos: PaseoApi | readonly PaseoApi[]): readonly PaseoApi[] {
+  return Array.isArray(paseos) ? (paseos as readonly PaseoApi[]) : [paseos as PaseoApi];
+}
+
 /** Intent began: open the board's subscriptions, or keep them open with no deadline. */
-export function warmBoard(paseo: PaseoApi): void {
+export function warmBoard(paseos: PaseoApi | readonly PaseoApi[]): void {
   if (tasksEnabled() !== true) return;
-  holdTasks(paseo, "intent", null);
+  for (const paseo of apiList(paseos)) holdTasks(paseo, "intent", null);
 }
 
 /** Intent ended without a board, or with one: let the warm subscriptions go after the grace period. */
-export function coolBoard(paseo: PaseoApi): void {
-  if (hasTasksHold(paseo, "intent")) holdTasks(paseo, "intent", INTENT_GRACE_MS);
+export function coolBoard(paseos: PaseoApi | readonly PaseoApi[]): void {
+  for (const paseo of apiList(paseos)) {
+    if (hasTasksHold(paseo, "intent")) holdTasks(paseo, "intent", INTENT_GRACE_MS);
+  }
 }
 
 /** A board lets go of its subscriptions: keep them a while for a quick reopen. */
-export function lingerBoard(paseo: PaseoApi): void {
+export function lingerBoard(paseos: PaseoApi | readonly PaseoApi[]): void {
   if (tasksEnabled() !== true) return;
-  holdTasks(paseo, "linger", BOARD_LINGER_MS);
+  for (const paseo of apiList(paseos)) holdTasks(paseo, "linger", BOARD_LINGER_MS);
 }
 
 /**
  * The Command Center item opens the board from outside React, where there
- * is no `PaseoApi`; the sidebar entry lends it the one it reads (this bundle
- * runs per host). Selecting the item then sends the board's requests before
- * the screen mounts.
+ * is no `PaseoApi`; the sidebar entry lends it the ones it reads (including
+ * online remote hosts). Selecting the item then sends the board's requests
+ * before the screen mounts.
  */
-let entryApi: PaseoApi | null = null;
+let entryApis: readonly PaseoApi[] = [];
 
 export function prefetchBoardFromCommand(): void {
-  if (!entryApi || tasksEnabled() !== true) return;
-  holdTasks(entryApi, "intent", INTENT_GRACE_MS);
+  if (entryApis.length === 0 || tasksEnabled() !== true) return;
+  for (const paseo of entryApis) holdTasks(paseo, "intent", INTENT_GRACE_MS);
 }
 
 /** The board was turned off: drop every warm hold now. */
@@ -74,10 +80,18 @@ type IntentProps = Pick<ViewProps, "onPointerEnter" | "onPointerLeave" | "onFocu
  * once. One hold per store whatever fires, so repeated hovers open nothing
  * twice.
  */
-export function useBoardIntent(paseo: PaseoApi): IntentProps {
+export function useBoardIntent(paseo: PaseoApi, extraApis?: readonly PaseoApi[]): IntentProps {
   const active = useRef(false);
-  const latest = useRef(paseo);
-  latest.current = paseo;
+  const allApis = useMemo(() => {
+    if (!extraApis || extraApis.length === 0) return [paseo];
+    const out: PaseoApi[] = [paseo];
+    for (const api of extraApis) {
+      if (api && !out.includes(api)) out.push(api);
+    }
+    return out;
+  }, [paseo, extraApis]);
+  const latest = useRef(allApis);
+  latest.current = allApis;
   const start = useCallback(() => {
     active.current = true;
     warmBoard(latest.current);
@@ -106,11 +120,11 @@ export function useBoardIntent(paseo: PaseoApi): IntentProps {
     coolBoard(latest.current);
   }, [cancelHover]);
   useEffect(() => {
-    entryApi = paseo;
+    entryApis = allApis;
     return () => {
-      if (entryApi === paseo) entryApi = null;
+      if (entryApis === allApis) entryApis = [];
     };
-  }, [paseo]);
+  }, [allApis]);
   // An entry that goes while the pointer is on it lets the hold run out.
   useEffect(() => end, [end]);
   return useMemo(
@@ -124,5 +138,5 @@ export function useBoardIntent(paseo: PaseoApi): IntentProps {
 /** Tests only. */
 export function resetBoardPrefetch(): void {
   releaseTasksHolds();
-  entryApi = null;
+  entryApis = [];
 }

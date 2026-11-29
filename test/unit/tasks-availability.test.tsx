@@ -15,7 +15,7 @@ const rpc = vi.hoisted(() => {
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => rpc.load, usePaseo: () => rpc.paseo }));
 
 function fixture() {
-  const cards = sampleCards(0);
+  const cards = sampleCards(0).map(({ hostId: _hostId, hostLabel: _hostLabel, ...rest }) => rest);
   return {
     lanes: Object.fromEntries(LANE_ORDER.map((id) => [id, { id, cards: cards.filter((card) => card.lane === id), hasMore: false, loading: false }])) as Record<(typeof LANE_ORDER)[number], LaneModel>,
     byId: new Map(cards.map((card) => [card.id, card])), counts: { needsInput: 0, running: 0, review: 0, done: 0, archived: 0 },

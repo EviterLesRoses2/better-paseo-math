@@ -5,6 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Alert, Platform } from "react-native";
 import { tasksCapabilitiesRpc, tasksReadRpc, tasksStopRpc, tasksStoppedRpc, tasksUnarchiveRpc, tasksUnreadRpc } from "../../../shared/tasks-rpc";
 import type { TaskCard, TaskPermission, TaskPermissionAction } from "../model";
+import { rawAgentId } from "../model";
+import { getHostBridge, subscribeHostBridge } from "../host-bridge";
+import type { OnlineHostsState } from "../hosts";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
 import { confirmDialog } from "../../components/confirm-dialog";
 import { activeStopChildren, stopTargets } from "./stop-targets";
@@ -171,6 +174,8 @@ export type StopPhase = "idle" | "confirming" | "stopping";
 export interface StopControl {
   /** False until `tasks.capabilities` reports that this host has the Paseo CLI. */
   available: boolean;
+  /** Per-card availability check across primary and remote hosts. */
+  canStop?: (card: TaskCard) => boolean;
   phase(agentId: string): StopPhase;
   /**
    * First press arms confirmation; the second press within 3 s stops.
@@ -249,11 +254,49 @@ function createServerActionStore() {
 
 const serverActionStores = new WeakMap<PaseoApi, ReturnType<typeof createServerActionStore>>();
 
-function useServerActions() {
-  const paseo = usePaseo();
+function actionStoreForApi(paseo: PaseoApi) {
   let store = serverActionStores.get(paseo);
   if (!store) serverActionStores.set(paseo, store = createServerActionStore());
   return store;
+}
+
+function useServerActions() {
+  return actionStoreForApi(usePaseo());
+}
+
+function useRemoteHostActions(hosts: OnlineHostsState | undefined, loadRestored: boolean) {
+  const [tick, setTick] = useState(0);
+  const [bridgeTick, setBridgeTick] = useState(0);
+  useEffect(() => subscribeHostBridge(() => setBridgeTick((v) => v + 1)), []);
+
+  const remoteEntries = useMemo(() => {
+    if (!hosts || hosts.others.length === 0) return [] as Array<{ hostId: string; api: PaseoApi; store: ReturnType<typeof createServerActionStore> }>;
+    const list: Array<{ hostId: string; api: PaseoApi; store: ReturnType<typeof createServerActionStore> }> = [];
+    hosts.others.forEach((host) => {
+      if (host.api) list.push({ hostId: host.serverId, api: host.api, store: actionStoreForApi(host.api) });
+    });
+    return list;
+  }, [hosts]);
+
+  useEffect(() => {
+    if (remoteEntries.length === 0) return;
+    const unsubs = remoteEntries.map((entry) => entry.store.subscribe(() => setTick((v) => v + 1)));
+    remoteEntries.forEach((entry) => {
+      const bridge = getHostBridge(entry.hostId);
+      if (!bridge) return;
+      entry.store.readCapabilities(() => bridge.capabilities());
+      if (loadRestored) entry.store.readRestored(() => bridge.stopped());
+    });
+    return () => {
+      unsubs.forEach((unsub) => unsub());
+    };
+  }, [remoteEntries, loadRestored, bridgeTick]);
+
+  return useMemo(() => {
+    const stores = new Map<string, ReturnType<typeof createServerActionStore>>();
+    remoteEntries.forEach((entry) => stores.set(entry.hostId, entry.store));
+    return { stores, version: tick + bridgeTick };
+  }, [remoteEntries, tick, bridgeTick]);
 }
 
 const CONFIRMATION_MS = 3_000;
@@ -325,11 +368,19 @@ function stillRunningMessage(count: number, language: TasksLanguage): string {
  * per `isActive`; one still there after STOP_VERIFY_MS gets an error toast
  * and loses its "Stopped manually" marker.
  */
+function stripHostScopePrefix(id: string, hostId: string | undefined): string {
+  if (!hostId) return id;
+  const prefix = `${hostId}::`;
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
+}
+
 export function useStopControl(options: {
   cardById(agentId: string): TaskCard | undefined;
   isActive?: (agentId: string) => boolean;
   /** Where the failures are said; the host's toast unless given (the phone board says them at its bottom). */
   toast?: Pick<ReturnType<typeof useToast>, "error">;
+  hosts?: OnlineHostsState;
+  primaryHostId?: string;
 }): StopControl {
   const capabilitiesRpc = useRpc(tasksCapabilitiesRpc);
   const stopRpc = useRpc(tasksStopRpc);
@@ -339,8 +390,24 @@ export function useStopControl(options: {
   const language = useTasksLanguage();
 
   const server = useServerActions();
-  const available = useSyncExternalStore(server.subscribe, () => server.capabilities()?.stop === true);
-  const restored = useSyncExternalStore(server.subscribe, server.restored);
+  const { stores: remoteStores, version: remoteVersion } = useRemoteHostActions(options.hosts, true);
+  const primaryAvailable = useSyncExternalStore(server.subscribe, () => server.capabilities()?.stop === true);
+  const primaryRestored = useSyncExternalStore(server.subscribe, server.restored);
+  const primaryHostId = options.primaryHostId;
+  const remoteStopAvailable = [...remoteStores.entries()].some(
+    ([hostId, store]) => Boolean(getHostBridge(hostId)) && store.capabilities()?.stop === true,
+  );
+  const available = primaryAvailable || remoteStopAvailable;
+  const restored = useMemo(() => {
+    if (remoteStores.size === 0) return primaryRestored;
+    const merged = new Map<string, string>(primaryRestored);
+    remoteStores.forEach((store, hostId) => {
+      store.restored().forEach((at, agentId) => {
+        merged.set(`${hostId}::${agentId}`, at);
+      });
+    });
+    return merged;
+  }, [primaryRestored, remoteStores, remoteVersion]);
   const [phases, setPhases] = useState<Record<string, StopPhase>>({});
   const [stoppedManually, setStoppedManually] = useState<ReadonlySet<string>>(() => new Set());
   const stoppedRpcRef = useRef(stoppedRpc);
@@ -357,6 +424,8 @@ export function useStopControl(options: {
   isActiveRef.current = options.isActive;
   const cardByIdRef = useRef(options.cardById);
   cardByIdRef.current = options.cardById;
+  const primaryHostIdRef = useRef(primaryHostId);
+  primaryHostIdRef.current = primaryHostId;
   /** A system stop dialog is open: presses until it closes are ignored. */
   const askingRef = useRef(false);
   /** Stops the daemon accepted, by the pressed card, until their agents settle. */
@@ -457,22 +526,54 @@ export function useStopControl(options: {
     }
   }, [settle]);
 
+  const canStop = useCallback(
+    (card: TaskCard) => {
+      const cardHostId = card.hostId;
+      if (!cardHostId || !primaryHostId || cardHostId === primaryHostId) {
+        return primaryAvailable;
+      }
+      return Boolean(getHostBridge(cardHostId)) && remoteStores.get(cardHostId)?.capabilities()?.stop === true;
+    },
+    [primaryAvailable, primaryHostId, remoteStores, remoteVersion],
+  );
+  const canStopRef = useRef(canStop);
+  canStopRef.current = canStop;
+
   /** Sends the stop and checks it took. */
-  const run = useCallback((agentId: string, agentIds: string[]) => {
+  const run = useCallback((agentId: string, agentIds: string[], targetHostId?: string) => {
     if ((phasesRef.current[agentId] ?? "idle") === "stopping") return;
     clearTimer(agentId);
     updatePhase(agentId, "stopping");
     const timeoutMessage = languageRef.current === "zh" ? "停止请求没有响应。" : "The stop request did not answer.";
+    const isRemote = Boolean(targetHostId && primaryHostIdRef.current && targetHostId !== primaryHostIdRef.current);
+    const bridge = isRemote ? getHostBridge(targetHostId) : null;
+    if (isRemote && !bridge) {
+      updatePhase(agentId, "idle");
+      return;
+    }
+    const boardIdByRaw = new Map<string, string[]>();
+    const rawIds = agentIds.map((boardId) => {
+      const targetCard = cardByIdRef.current(boardId);
+      const rawId = targetCard ? rawAgentId(targetCard) : stripHostScopePrefix(boardId, targetHostId);
+      const list = boardIdByRaw.get(rawId) ?? [];
+      list.push(boardId);
+      boardIdByRaw.set(rawId, list);
+      return rawId;
+    });
     // The RPC accepts at most 50 IDs. Keep each batch's successes even if another request fails.
-    const batches = Array.from({ length: Math.ceil(agentIds.length / 50) }, (_, index) => agentIds.slice(index * 50, (index + 1) * 50));
+    const batches = Array.from({ length: Math.ceil(rawIds.length / 50) }, (_, index) => rawIds.slice(index * 50, (index + 1) * 50));
     void Promise.all(batches.map((ids) =>
-      withTimeout(Promise.resolve().then(() => stopRpcRef.current({ agentIds: ids })), STOP_RPC_TIMEOUT_MS, timeoutMessage)
-        .then((result) => result.results)
-        .catch((error: unknown) => ids.map((id) => ({ agentId: id, ok: false, error: shortError(error) }))),
+      withTimeout(
+        Promise.resolve().then(() => (bridge ? bridge.stop({ agentIds: ids }) : stopRpcRef.current({ agentIds: ids }))),
+        STOP_RPC_TIMEOUT_MS,
+        timeoutMessage,
+      )
+        .then((result) => result.results.map((item) => ({ ...item, boardIds: boardIdByRaw.get(item.agentId) ?? [item.agentId] })))
+        .catch((error: unknown) => ids.map((id) => ({ agentId: id, boardIds: boardIdByRaw.get(id) ?? [id], ok: false, error: shortError(error) }))),
     )).then((batches) => {
       if (!mountedRef.current) return;
       const results = batches.flat();
-      const accepted = results.filter((item) => item.ok).map((item) => item.agentId);
+      const accepted = results.filter((item) => item.ok).flatMap((item) => item.boardIds);
       addStoppedIds(accepted);
       const failures = results.filter((item) => !item.ok);
       if (failures.length > 0) {
@@ -498,9 +599,8 @@ export function useStopControl(options: {
   }, [addStoppedIds, clearTimer, settle, updatePhase]);
 
   const press = useCallback((given: TaskCard, stopOptions?: { withChildren?: boolean; dialog?: boolean }) => {
-    if (!available) return;
     const card = cardByIdRef.current(given.id);
-    if (!card) return;
+    if (!card || !canStopRef.current(card)) return;
     const agentId = card.id;
     const currentPhase = phasesRef.current[agentId] ?? "idle";
     if (currentPhase === "stopping" || askingRef.current) return;
@@ -529,7 +629,7 @@ export function useStopControl(options: {
           .catch(() => false)
           .then((yes) => {
             close();
-            if (yes && mountedRef.current) run(agentId, agentIds);
+            if (yes && mountedRef.current) run(agentId, agentIds, card.hostId);
           });
         return;
       }
@@ -537,7 +637,7 @@ export function useStopControl(options: {
         { text: text.cancel, style: "cancel", onPress: close },
         { text: text.confirm, style: "destructive", onPress: () => {
           close();
-          if (mountedRef.current) run(agentId, agentIds);
+          if (mountedRef.current) run(agentId, agentIds, card.hostId);
         } },
       ], { cancelable: true, onDismiss: close });
       return;
@@ -554,13 +654,13 @@ export function useStopControl(options: {
       return;
     }
 
-    run(agentId, agentIds);
-  }, [available, cancel, clearTimer, run, updatePhase]);
+    run(agentId, agentIds, card.hostId);
+  }, [cancel, clearTimer, run, updatePhase]);
 
   // One object until something in it changes: the lanes' lists take it as `extraData`.
   return useMemo(
-    () => ({ available, phase, press, cancel, cancelAll, reconcile, noteRunning, stoppedManually, restored }),
-    [available, phase, press, cancel, cancelAll, reconcile, noteRunning, stoppedManually, restored],
+    () => ({ available, canStop, phase, press, cancel, cancelAll, reconcile, noteRunning, stoppedManually, restored }),
+    [available, canStop, phase, press, cancel, cancelAll, reconcile, noteRunning, stoppedManually, restored],
   );
 }
 
@@ -568,6 +668,7 @@ export function useStopControl(options: {
 export interface ReadControl {
   /** False until `tasks.capabilities` reports that the server reaches this host's daemon. */
   available: boolean;
+  canRead?: (card: TaskCard) => boolean;
   /** The request is out, or the daemon took it and the card has not left review yet. */
   pending(agentId: string): boolean;
   press(card: TaskCard): void;
@@ -590,6 +691,8 @@ export function useReadControl(options: {
   /** The server took the read: the board reads its marks again, so a failed card moves too. */
   onRead?: (agentId: string) => void;
   toast?: Pick<ReturnType<typeof useToast>, "error">;
+  hosts?: OnlineHostsState;
+  primaryHostId?: string;
 }): ReadControl {
   const capabilitiesRpc = useRpc(tasksCapabilitiesRpc);
   const readRpc = useRpc(tasksReadRpc);
@@ -598,14 +701,30 @@ export function useReadControl(options: {
   const language = useTasksLanguage();
 
   const server = useServerActions();
-  const available = useSyncExternalStore(server.subscribe, () => server.capabilities()?.read === true);
+  const { stores: remoteStores, version: remoteVersion } = useRemoteHostActions(options.hosts, false);
+  const primaryAvailable = useSyncExternalStore(server.subscribe, () => server.capabilities()?.read === true);
+  const remoteReadAvailable = [...remoteStores.entries()].some(
+    ([hostId, store]) => Boolean(getHostBridge(hostId)) && store.capabilities()?.read === true,
+  );
+  const available = primaryAvailable || remoteReadAvailable;
+  const primaryHostId = options.primaryHostId;
+  const canRead = useCallback(
+    (card: TaskCard) => {
+      const cardHostId = card.hostId;
+      if (!cardHostId || !primaryHostId || cardHostId === primaryHostId) {
+        return primaryAvailable;
+      }
+      return Boolean(getHostBridge(cardHostId)) && remoteStores.get(cardHostId)?.capabilities()?.read === true;
+    },
+    [primaryAvailable, primaryHostId, remoteStores, remoteVersion],
+  );
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const pendingRef = useRef<ReadonlySet<string>>(pendingIds);
   /** Reads the daemon accepted, until their card leaves review. */
   const verifyingRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const mountedRef = useRef(false);
-  const latest = useRef({ capabilitiesRpc, readRpc, toast, language, isReadable: options.isReadable, onRead: options.onRead });
-  latest.current = { capabilitiesRpc, readRpc, toast, language, isReadable: options.isReadable, onRead: options.onRead };
+  const latest = useRef({ capabilitiesRpc, readRpc, toast, language, isReadable: options.isReadable, onRead: options.onRead, canRead, primaryHostId });
+  latest.current = { capabilitiesRpc, readRpc, toast, language, isReadable: options.isReadable, onRead: options.onRead, canRead, primaryHostId };
 
   const setPending = useCallback((agentId: string, pending: boolean) => {
     if (pendingRef.current.has(agentId) === pending) return;
@@ -654,40 +773,49 @@ export function useReadControl(options: {
   }, [settle]);
 
   const press = useCallback((card: TaskCard) => {
-    if (!available || card.readable !== true || pendingRef.current.has(card.id)) return;
-    const agentId = card.id;
-    setPending(agentId, true);
+    if (!latest.current.canRead(card) || card.readable !== true || pendingRef.current.has(card.id)) return;
+    const boardId = card.id;
+    const rawId = rawAgentId(card);
+    const isRemote = Boolean(card.hostId && latest.current.primaryHostId && card.hostId !== latest.current.primaryHostId);
+    const bridge = isRemote ? getHostBridge(card.hostId) : null;
+    if (isRemote && !bridge) return;
+    setPending(boardId, true);
     const timeoutMessage = latest.current.language === "zh" ? "请求没有响应。" : "The request did not answer.";
-    void withTimeout(Promise.resolve().then(() => latest.current.readRpc({ agentIds: [agentId] })), READ_RPC_TIMEOUT_MS, timeoutMessage)
+    void withTimeout(
+      Promise.resolve().then(() => (bridge ? bridge.read({ agentIds: [rawId] }) : latest.current.readRpc({ agentIds: [rawId] }))),
+      READ_RPC_TIMEOUT_MS,
+      timeoutMessage,
+    )
       .then((result) => {
         if (!mountedRef.current) return;
         if (!result.ok) {
           failed(result.error ?? (latest.current.language === "zh" ? "未知错误。" : "Unknown error."));
-          setPending(agentId, false);
+          setPending(boardId, false);
           return;
         }
-        latest.current.onRead?.(agentId);
-        if (latest.current.isReadable?.(agentId) !== true) {
-          setPending(agentId, false);
+        latest.current.onRead?.(boardId);
+        if (latest.current.isReadable?.(boardId) !== true) {
+          setPending(boardId, false);
           return;
         }
         // Accepted, but the card is still in review: wait for its update.
-        verifyingRef.current.set(agentId, setTimeout(() => settle(agentId), READ_VERIFY_MS));
+        verifyingRef.current.set(boardId, setTimeout(() => settle(boardId), READ_VERIFY_MS));
       })
       .catch((error: unknown) => {
         if (!mountedRef.current) return;
         failed(shortError(error));
-        setPending(agentId, false);
+        setPending(boardId, false);
       });
-  }, [available, failed, setPending, settle]);
+  }, [failed, setPending, settle]);
 
   const pending = useCallback((agentId: string) => pendingIds.has(agentId), [pendingIds]);
 
-  return useMemo(() => ({ available, pending, press, reconcile }), [available, pending, press, reconcile]);
+  return useMemo(() => ({ available, canRead, pending, press, reconcile }), [available, canRead, pending, press, reconcile]);
 }
 
 /** Mark unread for a done card, to the left of Archive. */
 export interface UnreadControl {
+  canUnread?: (card: TaskCard) => boolean;
   /** The request is out; the button waits and takes no second press. */
   pending(agentId: string): boolean;
   press(card: TaskCard): void;
@@ -703,16 +831,27 @@ export function useUnreadControl(options: {
   /** The server took the unread mark: the board reads its marks again. */
   onUnread?: (agentId: string) => void;
   toast?: Pick<ReturnType<typeof useToast>, "error">;
+  primaryHostId?: string;
 }): UnreadControl {
   const unreadRpc = useRpc(tasksUnreadRpc);
   const hostToast = useToast();
   const toast = options.toast ?? hostToast;
   const language = useTasksLanguage();
+  const [bridgeTick, setBridgeTick] = useState(0);
+  useEffect(() => subscribeHostBridge(() => setBridgeTick((v) => v + 1)), []);
+  const canUnread = useCallback(
+    (card: TaskCard) => {
+      const cardHostId = card.hostId;
+      if (!cardHostId || !options.primaryHostId || cardHostId === options.primaryHostId) return true;
+      return Boolean(getHostBridge(cardHostId));
+    },
+    [options.primaryHostId, bridgeTick],
+  );
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const pendingRef = useRef<ReadonlySet<string>>(pendingIds);
   const mountedRef = useRef(false);
-  const latest = useRef({ unreadRpc, toast, language, onUnread: options.onUnread });
-  latest.current = { unreadRpc, toast, language, onUnread: options.onUnread };
+  const latest = useRef({ unreadRpc, toast, language, onUnread: options.onUnread, canUnread, primaryHostId: options.primaryHostId });
+  latest.current = { unreadRpc, toast, language, onUnread: options.onUnread, canUnread, primaryHostId: options.primaryHostId };
 
   const setPending = useCallback((agentId: string, pending: boolean) => {
     if (pendingRef.current.has(agentId) === pending) return;
@@ -736,37 +875,46 @@ export function useUnreadControl(options: {
   }, []);
 
   const press = useCallback((card: TaskCard) => {
-    if (card.lane !== "done" || card.archived || card.subagent || pendingRef.current.has(card.id)) return;
-    const agentId = card.id;
-    setPending(agentId, true);
+    if (card.lane !== "done" || card.archived || card.subagent || !latest.current.canUnread(card) || pendingRef.current.has(card.id)) return;
+    const boardId = card.id;
+    const rawId = rawAgentId(card);
+    const isRemote = Boolean(card.hostId && latest.current.primaryHostId && card.hostId !== latest.current.primaryHostId);
+    const bridge = isRemote ? getHostBridge(card.hostId) : null;
+    if (isRemote && !bridge) return;
+    setPending(boardId, true);
     const timeoutMessage = latest.current.language === "zh" ? "请求没有响应。" : "The request did not answer.";
-    void withTimeout(Promise.resolve().then(() => latest.current.unreadRpc({ agentIds: [agentId] })), READ_RPC_TIMEOUT_MS, timeoutMessage)
+    void withTimeout(
+      Promise.resolve().then(() => (bridge ? bridge.unread({ agentIds: [rawId] }) : latest.current.unreadRpc({ agentIds: [rawId] }))),
+      READ_RPC_TIMEOUT_MS,
+      timeoutMessage,
+    )
       .then((result) => {
         if (!mountedRef.current) return;
         if (!result.ok) {
           failed(result.error ?? (latest.current.language === "zh" ? "未知错误。" : "Unknown error."));
-          setPending(agentId, false);
+          setPending(boardId, false);
           return;
         }
-        latest.current.onUnread?.(agentId);
-        setPending(agentId, false);
+        latest.current.onUnread?.(boardId);
+        setPending(boardId, false);
       })
       .catch((error: unknown) => {
         if (!mountedRef.current) return;
         failed(shortError(error));
-        setPending(agentId, false);
+        setPending(boardId, false);
       });
   }, [failed, setPending]);
 
   const pending = useCallback((agentId: string) => pendingIds.has(agentId), [pendingIds]);
 
-  return useMemo(() => ({ pending, press }), [pending, press]);
+  return useMemo(() => ({ canUnread, pending, press }), [canUnread, pending, press]);
 }
 
 /** Unarchive for an archived parent, shown in the details' parent row. */
 export interface UnarchiveControl {
   /** False without the Paseo CLI on the daemon's machine, as for Stop. */
   available: boolean;
+  canUnarchive?: (card: TaskCard) => boolean;
   /** The request is out; the row says so and takes no second press. */
   pending(agentId: string): boolean;
   press(agentId: string): void;
@@ -780,16 +928,56 @@ export interface UnarchiveControl {
  */
 export function useUnarchiveControl(options: {
   available: boolean;
+  primaryAvailable?: boolean;
   /** Read the agent again: whether it is still archived, or null when it is gone. */
   verify(agentId: string): Promise<boolean | null>;
   toast?: Pick<ReturnType<typeof useToast>, "error">;
+  hosts?: OnlineHostsState;
+  primaryHostId?: string;
+  cardById?: (agentId: string) => TaskCard | undefined;
+  hostIdFor?: (agentId: string) => string | undefined;
 }): UnarchiveControl {
   const unarchiveRpc = useRpc(tasksUnarchiveRpc);
   const hostToast = useToast();
   const language = useTasksLanguage();
+  const { stores: remoteStores, version: remoteVersion } = useRemoteHostActions(options.hosts, false);
+  const primaryAvailable = options.primaryAvailable ?? options.available;
+  const primaryHostId = options.primaryHostId;
+  const canUnarchive = useCallback(
+    (card: TaskCard) => {
+      const cardHostId = card.hostId;
+      if (!cardHostId || !primaryHostId || cardHostId === primaryHostId) {
+        return primaryAvailable;
+      }
+      return Boolean(getHostBridge(cardHostId)) && remoteStores.get(cardHostId)?.capabilities()?.stop === true;
+    },
+    [primaryAvailable, primaryHostId, remoteStores, remoteVersion],
+  );
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const latest = useRef({ unarchiveRpc, verify: options.verify, toast: options.toast ?? hostToast, language });
-  latest.current = { unarchiveRpc, verify: options.verify, toast: options.toast ?? hostToast, language };
+  const latest = useRef({
+    unarchiveRpc,
+    verify: options.verify,
+    toast: options.toast ?? hostToast,
+    language,
+    available: options.available,
+    primaryAvailable,
+    primaryHostId,
+    remoteStores,
+    cardById: options.cardById,
+    hostIdFor: options.hostIdFor,
+  });
+  latest.current = {
+    unarchiveRpc,
+    verify: options.verify,
+    toast: options.toast ?? hostToast,
+    language,
+    available: options.available,
+    primaryAvailable,
+    primaryHostId,
+    remoteStores,
+    cardById: options.cardById,
+    hostIdFor: options.hostIdFor,
+  };
   const pendingRef = useRef(new Set<string>());
   const mountedRef = useRef(false);
 
@@ -809,12 +997,23 @@ export function useUnarchiveControl(options: {
   }, []);
 
   const press = useCallback((agentId: string) => {
-    if (!options.available || pendingRef.current.has(agentId)) return;
+    if (!latest.current.available || pendingRef.current.has(agentId)) return;
+    const card = latest.current.cardById?.(agentId);
+    const targetHostId = card?.hostId ?? latest.current.hostIdFor?.(agentId);
+    const isRemote = Boolean(targetHostId && latest.current.primaryHostId && targetHostId !== latest.current.primaryHostId);
+    const bridge = isRemote ? getHostBridge(targetHostId) : null;
+    if (isRemote && (!bridge || latest.current.remoteStores.get(targetHostId!)?.capabilities()?.stop !== true)) return;
+    if (!isRemote && !latest.current.primaryAvailable) return;
+    const rawId = card ? rawAgentId(card) : stripHostScopePrefix(agentId, targetHostId);
     setPending(agentId, true);
     const zh = latest.current.language === "zh";
     const fail = (detail: string) => latest.current.toast.error(zh ? `取消归档失败：${detail}` : `Could not unarchive: ${detail}`);
     const timeoutMessage = zh ? "取消归档请求没有响应。" : "The unarchive request did not answer.";
-    void withTimeout(Promise.resolve().then(() => latest.current.unarchiveRpc({ agentId })), UNARCHIVE_RPC_TIMEOUT_MS, timeoutMessage)
+    void withTimeout(
+      Promise.resolve().then(() => (bridge ? bridge.unarchive({ agentId: rawId }) : latest.current.unarchiveRpc({ agentId: rawId }))),
+      UNARCHIVE_RPC_TIMEOUT_MS,
+      timeoutMessage,
+    )
       .then(async (result) => {
         if (!result.ok) {
           if (mountedRef.current) fail(result.error ?? (zh ? "未知错误。" : "Unknown error."));
@@ -831,10 +1030,10 @@ export function useUnarchiveControl(options: {
       .finally(() => {
         if (mountedRef.current) setPending(agentId, false);
       });
-  }, [options.available, setPending]);
+  }, [setPending]);
 
   const pending = useCallback((agentId: string) => pendingIds.has(agentId), [pendingIds]);
-  return useMemo(() => ({ available: options.available, pending, press }), [options.available, pending, press]);
+  return useMemo(() => ({ available: options.available, canUnarchive, pending, press }), [options.available, canUnarchive, pending, press]);
 }
 
 /** Archive for a done task: on its card, in its menu and in the details. */
@@ -855,12 +1054,26 @@ const ARCHIVE_TIMEOUT_MS = 15_000;
 export function useArchiveControl(options: {
   paseo: PaseoApi;
   toast?: Pick<ReturnType<typeof useToast>, "error">;
+  cardById?: (agentId: string) => TaskCard | undefined;
+  apiForCard?: (card: TaskCard) => PaseoApi;
 }): ArchiveControl {
   const hostToast = useToast();
   const language = useTasksLanguage();
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const latest = useRef({ paseo: options.paseo, toast: options.toast ?? hostToast, language });
-  latest.current = { paseo: options.paseo, toast: options.toast ?? hostToast, language };
+  const latest = useRef({
+    paseo: options.paseo,
+    toast: options.toast ?? hostToast,
+    language,
+    cardById: options.cardById,
+    apiForCard: options.apiForCard,
+  });
+  latest.current = {
+    paseo: options.paseo,
+    toast: options.toast ?? hostToast,
+    language,
+    cardById: options.cardById,
+    apiForCard: options.apiForCard,
+  };
   const pendingRef = useRef(new Set<string>());
   const mountedRef = useRef(false);
 
@@ -881,6 +1094,9 @@ export function useArchiveControl(options: {
 
   const press = useCallback((agentId: string, scope?: ArchiveScope) => {
     if (pendingRef.current.has(agentId)) return;
+    const card = latest.current.cardById?.(agentId);
+    const targetApi = card && latest.current.apiForCard ? latest.current.apiForCard(card) : latest.current.paseo;
+    const rawId = card ? rawAgentId(card) : agentId;
     const zh = latest.current.language === "zh";
     const run = () => {
       if (pendingRef.current.has(agentId)) return;
@@ -888,8 +1104,8 @@ export function useArchiveControl(options: {
       const timeoutMessage = zh ? "归档请求没有响应。" : "The archive request did not answer.";
       const progress = { detached: 0, archived: 0 };
       const request = scope
-        ? archiveScope(latest.current.paseo, agentId, scope, progress)
-        : withTimeout(Promise.resolve().then(() => latest.current.paseo.agents.ref(agentId).archive()), ARCHIVE_TIMEOUT_MS, timeoutMessage);
+        ? archiveScope(targetApi, rawId, scope, progress)
+        : withTimeout(Promise.resolve().then(() => targetApi.agents.ref(rawId).archive()), ARCHIVE_TIMEOUT_MS, timeoutMessage);
       void request
         .catch((error: unknown) => {
           if (!mountedRef.current) return;

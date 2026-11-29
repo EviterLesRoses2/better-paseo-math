@@ -13,6 +13,7 @@ type Handler = (input: unknown, context: { paseo: PaseoApi }) => Promise<unknown
 
 let tempRoot = "";
 let originalPaseoCli: string | undefined;
+let originalPaseoHome: string | undefined;
 let originalPath: string | undefined;
 let originalEntry: string | undefined;
 
@@ -83,11 +84,13 @@ const hostCliCall = (bin: string, ...args: string[]) => [process.execPath, ["--d
 
 beforeEach(async () => {
   originalPaseoCli = process.env.PASEO_CLI;
+  originalPaseoHome = process.env.PASEO_HOME;
   originalPath = process.env.PATH;
   originalEntry = process.argv[1];
   delete process.env.PASEO_CLI;
   process.env.PATH = "";
   tempRoot = await mkdtemp(join(tmpdir(), "tasks-server-"));
+  process.env.PASEO_HOME = tempRoot;
   // The plugin process's entry, with no daemon install around it unless a test lays one out.
   process.argv[1] = join(tempRoot, "plugin-process.js");
   execCommand.mockReset();
@@ -96,6 +99,8 @@ beforeEach(async () => {
 afterEach(async () => {
   if (originalPaseoCli === undefined) delete process.env.PASEO_CLI;
   else process.env.PASEO_CLI = originalPaseoCli;
+  if (originalPaseoHome === undefined) delete process.env.PASEO_HOME;
+  else process.env.PASEO_HOME = originalPaseoHome;
   if (originalPath === undefined) delete process.env.PATH;
   else process.env.PATH = originalPath;
   process.argv[1] = originalEntry!;

@@ -114,6 +114,12 @@ export const PROJECT_MENU_WIDTH = 280;
  */
 const PROJECT_PATH_COLUMNS = Math.floor((PROJECT_MENU_WIDTH - 2 * MENU.inset - 2 * 8 - 16 - 3 * MENU.gap - 20 - 14) / 6);
 
+export function hostMenuSections(options: ShownFilterOptions, strings: BoardStrings, toggle: (id: string) => void): MenuSection[] {
+  const hosts = options.hosts ?? [];
+  if (hosts.length === 0) return emptySection(strings.noOptions);
+  return [{ key: "hosts", items: hosts.map((host) => optionItem(host, toggle, { icon: FILTER_ICONS.host })) }];
+}
+
 /**
  * One row per project, its icon leading and its folder under its name, home
  * as "~" and a long middle folded to "…/" (a web Text cannot ellipsize at
@@ -122,13 +128,20 @@ const PROJECT_PATH_COLUMNS = Math.floor((PROJECT_MENU_WIDTH - 2 * MENU.inset - 2
 export function projectMenuSections(options: ShownFilterOptions, strings: BoardStrings, hostId: string, toggle: (project: ProjectOption) => void, home?: string): MenuSection[] {
   const projects = options.projects;
   if (projects.length === 0) return emptySection(strings.noOptions);
+  const nameCounts = new Map<string, number>();
+  projects.forEach((project) => nameCounts.set(project.label, (nameCounts.get(project.label) ?? 0) + 1));
   return [
     {
       key: "projects",
       items: projects.map((project) => {
-        const item = optionItem(project, () => toggle(project), { leading: <ProjectIcon location={project.group} size={16} hostId={hostId} /> });
+        const iconHostId = project.group.hostId ?? hostId;
+        const item = optionItem(project, () => toggle(project), { leading: <ProjectIcon location={project.group} size={16} hostId={iconHostId} /> });
         const path = project.group.projectPath;
-        return path ? { ...item, detail: foldPath(tildePath(path, home), PROJECT_PATH_COLUMNS, 1) } : item;
+        const shortPath = path ? foldPath(tildePath(path, home), PROJECT_PATH_COLUMNS, 1) : null;
+        const duplicateName = (nameCounts.get(project.label) ?? 0) > 1;
+        const hostPrefix = duplicateName && project.group.hostLabel ? project.group.hostLabel : null;
+        const detail = hostPrefix && shortPath ? `${hostPrefix} \u00b7 ${shortPath}` : hostPrefix ?? shortPath;
+        return detail ? { ...item, detail } : item;
       }),
     },
   ];
@@ -137,12 +150,19 @@ export function projectMenuSections(options: ShownFilterOptions, strings: BoardS
 /** Workspaces under a titled group per project (Linear's section headers), not a submenu per project: one click per workspace. */
 export function workspaceMenuSections(options: ShownFilterOptions, theme: PluginTheme, strings: BoardStrings, hostId: string, toggle: (id: string) => void): MenuSection[] {
   if (options.workspaceGroups.length === 0) return emptySection(strings.noOptions);
-  return options.workspaceGroups.map((group) => ({
-    key: group.projectId || "missing",
-    title: group.projectName,
-    titleLeading: group.projectId ? <ProjectIcon location={group} size={14} hostId={hostId} /> : undefined,
-    items: group.items.map((item) => optionItem(item, toggle, { icon: FILTER_ICONS.workspace })),
-  }));
+  const nameCounts = new Map<string, number>();
+  options.workspaceGroups.forEach((group) => nameCounts.set(group.projectName, (nameCounts.get(group.projectName) ?? 0) + 1));
+  return options.workspaceGroups.map((group) => {
+    const duplicateName = (nameCounts.get(group.projectName) ?? 0) > 1;
+    const title = duplicateName && group.hostLabel ? `${group.projectName} \u00b7 ${group.hostLabel}` : group.projectName;
+    const iconHostId = group.hostId ?? hostId;
+    return {
+      key: group.projectId || group.hostId || "missing",
+      title,
+      titleLeading: group.projectId ? <ProjectIcon location={group} size={14} hostId={iconHostId} /> : undefined,
+      items: group.items.map((item) => optionItem(item, toggle, { icon: FILTER_ICONS.workspace })),
+    };
+  });
 }
 
 export function agentMenuSections(options: ShownFilterOptions, theme: PluginTheme, strings: BoardStrings, toggle: (id: string) => void): MenuSection[] {

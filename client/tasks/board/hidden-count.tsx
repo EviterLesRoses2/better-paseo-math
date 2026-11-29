@@ -96,7 +96,7 @@ export function HiddenCount({ tasks, theme, language, fields, compact = false, h
         <Text style={{ color: theme.colors.foregroundMuted, fontWeight: "600" }}>{group.label} · {group.tasks.length}</Text>
       </Pressable>
       {/* Cards are surfaces: on a phone sheet they reach past the content line, the headings stay on it. */}
-      {!collapsed.has(group.lane) ? <View style={{ gap: 8, ...(Platform.OS !== "web" && { marginHorizontal: SHEET_SURFACE_BLEED.marginHorizontal }) }}>{group.tasks.map((task) => <TaskCardView key={task.id} card={task} fields={fields} theme={theme} compact={compact} language={language} hostId={hostId} permissionButtons={[]} stopPhase="idle" focused={false} highlighted={false} onReveal={noop} />)}</View> : null}
+      {!collapsed.has(group.lane) ? <View style={{ gap: 8, ...(Platform.OS !== "web" && { marginHorizontal: SHEET_SURFACE_BLEED.marginHorizontal }) }}>{group.tasks.map((task) => <TaskCardView key={task.id} card={task} fields={fields} theme={theme} compact={compact} language={language} hostId={task.hostId ?? hostId} boardHostId={hostId} permissionButtons={[]} stopPhase="idle" focused={false} highlighted={false} onReveal={noop} />)}</View> : null}
     </View>)}
   </>;
   const touch = Platform.OS !== "web";

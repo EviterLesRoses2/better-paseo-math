@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { PaseoApi } from "@getpaseo/client";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { tasksAvailabilityRpc, unavailableTask, type TaskAvailability, type TaskIssue, type TaskOperation } from "../../shared/task-availability";
 import type { TasksHandle } from "./data";
-import { LANE_ORDER, type TaskCard } from "./model";
+import { getHostBridge, subscribeHostBridge } from "./host-bridge";
+import type { OnlineHostsState } from "./hosts";
+import { LANE_ORDER, rawAgentId, type TaskCard } from "./model";
 
 const CHECKING = unavailableTask({ code: "checking", detail: null });
 const UNREACHABLE = unavailableTask({ code: "host_unavailable", detail: null });
+const NO_PLUGIN_AVAILABILITY: TaskAvailability = { issue: null, blocked: {} };
 export const TASK_AVAILABILITY_REFRESH_MS = 30_000;
 // The measured first batch held 50 cards; smaller boards avoid a full daemon scan.
 export const TASK_AVAILABILITY_LIST_MIN = 50;
@@ -88,12 +91,14 @@ function availabilityStore(paseo: PaseoApi) {
 }
 
 /** Only an open, visible board probes its host; no timer or filesystem work per card. */
-export function useTaskAvailability(tasks: TasksHandle, visible: boolean, hostId: string) {
+export function useTaskAvailability(tasks: TasksHandle, visible: boolean, hostId: string, _hosts?: OnlineHostsState) {
   const load = useRpc(tasksAvailabilityRpc);
   const latest = useRef(load);
   latest.current = load;
   const scope = useRef(hostId);
   scope.current = hostId;
+  const [bridgeVersion, setBridgeVersion] = useState(0);
+  useEffect(() => subscribeHostBridge(() => setBridgeVersion((value) => value + 1)), []);
   const store = availabilityStore(usePaseo());
   const get = useCallback(() => store.get(hostId), [store, hostId]);
   const states = useSyncExternalStore(store.subscribe, get, get);
@@ -101,7 +106,26 @@ export function useTaskAvailability(tasks: TasksHandle, visible: boolean, hostId
   const polling = useRef<{ update(key: string): void } | null>(null);
   const cards = new Map(tasks.byId);
   for (const lane of LANE_ORDER) for (const card of tasks.lanes[lane].cards) cards.set(card.id, card);
-  const key = JSON.stringify([...cards.values()].map((card) => [card.id, card.location.cwd, card.location.workspaceId, card.provider, card.model, card.archived]));
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  void bridgeVersion;
+  const key = JSON.stringify(
+    [...cards.values()].map((card) => {
+      const targetHostId = card.hostId ?? hostId;
+      const hasBridge = targetHostId === hostId || Boolean(getHostBridge(targetHostId));
+      return [
+        card.id,
+        targetHostId,
+        rawAgentId(card),
+        hasBridge ? "1" : "0",
+        card.location.cwd,
+        card.location.workspaceId,
+        card.provider,
+        card.model,
+        card.archived,
+      ];
+    }),
+  );
   const apply = useCallback((entries: Array<{ agentId: string; availability: TaskAvailability }>, success = true) => store.apply(hostId, entries, success), [store, hostId]);
   useEffect(() => {
     if (!visible) return;
@@ -135,14 +159,61 @@ export function useTaskAvailability(tasks: TasksHandle, visible: boolean, hostId
         const selected = pending.splice(0, size);
         const batch = selected.map((entry) => entry.id);
         const stamp = first.stamp;
+        const byHost = new Map<string, Array<{ cardId: string; rawId: string }>>();
+        for (const cardId of batch) {
+          const card = cardsRef.current.get(cardId);
+          const targetHostId = card?.hostId ?? hostId;
+          const rawId = card ? rawAgentId(card) : cardId;
+          const list = byHost.get(targetHostId) ?? [];
+          list.push({ cardId, rawId });
+          byHost.set(targetHostId, list);
+        }
         inFlight.set(run, first.periodic);
         try {
-          const result = await latest.current(first.roundId ? { agentIds: batch, roundId: first.roundId } : { agentIds: batch });
-          if (!cancelled && generation === run) apply(result.entries.filter(({ agentId }) => store.version(hostId, agentId) <= stamp));
-        } catch (error) {
-          if (!cancelled && generation === run) {
-            console.error("Task availability batch failed", error);
-            apply(batch.filter((agentId) => !store.get(hostId).has(agentId) && store.version(hostId, agentId) <= stamp).map((agentId) => ({ agentId, availability: UNREACHABLE })), false);
+          for (const [targetHostId, group] of byHost) {
+            if (cancelled || generation !== run) break;
+            const isPrimary = targetHostId === hostId;
+            const bridge = isPrimary ? null : getHostBridge(targetHostId);
+            if (!isPrimary && !bridge) {
+              apply(
+                group
+                  .filter((item) => store.version(hostId, item.cardId) <= stamp)
+                  .map((item) => ({ agentId: item.cardId, availability: NO_PLUGIN_AVAILABILITY })),
+                true,
+              );
+              continue;
+            }
+            const rawIds = group.map((item) => item.rawId);
+            const cardIdsByRaw = new Map<string, string[]>();
+            for (const item of group) {
+              const list = cardIdsByRaw.get(item.rawId) ?? [];
+              list.push(item.cardId);
+              cardIdsByRaw.set(item.rawId, list);
+            }
+            try {
+              const input = first.roundId ? { agentIds: rawIds, roundId: first.roundId } : { agentIds: rawIds };
+              const result = bridge ? await bridge.availability(input) : await latest.current(input);
+              if (!cancelled && generation === run) {
+                const mapped: Array<{ agentId: string; availability: TaskAvailability }> = [];
+                for (const entry of result.entries) {
+                  const targetIds = cardIdsByRaw.get(entry.agentId) ?? [entry.agentId];
+                  for (const cardId of targetIds) {
+                    if (store.version(hostId, cardId) <= stamp) mapped.push({ agentId: cardId, availability: entry.availability });
+                  }
+                }
+                apply(mapped);
+              }
+            } catch (error) {
+              if (!cancelled && generation === run) {
+                console.error("Task availability batch failed", error);
+                apply(
+                  group
+                    .filter((item) => !store.get(hostId).has(item.cardId) && store.version(hostId, item.cardId) <= stamp)
+                    .map((item) => ({ agentId: item.cardId, availability: UNREACHABLE })),
+                  false,
+                );
+              }
+            }
           }
         } finally {
           inFlight.delete(run);
@@ -189,15 +260,27 @@ export function useTaskAvailability(tasks: TasksHandle, visible: boolean, hostId
     return () => { cancelled = true; clearTimeout(timer); polling.current = null; };
   }, [visible, apply, store, hostId]);
   useEffect(() => { if (visible) polling.current?.update(key); }, [key, visible, store, hostId]);
-  const check = useCallback(async (agentId: string, operation: TaskOperation) => {
-    store.advance(hostId, agentId);
+  const check = useCallback(async (cardId: string, operation: TaskOperation) => {
+    const card = cardsRef.current.get(cardId);
+    const targetHostId = card?.hostId ?? hostId;
+    const rawId = card ? rawAgentId(card) : cardId;
+    const isPrimary = targetHostId === hostId;
+    const bridge = isPrimary ? null : getHostBridge(targetHostId);
+    store.advance(hostId, cardId);
+    if (!isPrimary && !bridge) {
+      apply([{ agentId: cardId, availability: NO_PLUGIN_AVAILABILITY }], true);
+      return undefined;
+    }
     try {
-      const result = await latest.current({ agentIds: [agentId] });
-      apply(result.entries);
+      const result = bridge
+        ? await bridge.availability({ agentIds: [rawId] })
+        : await latest.current({ agentIds: [rawId] });
+      const matched = result.entries.find((entry) => entry.agentId === rawId);
+      if (matched) apply([{ agentId: cardId, availability: matched.availability }]);
       if (scope.current !== hostId) return UNREACHABLE.issue!;
-      return result.entries.find((entry) => entry.agentId === agentId)?.availability.blocked[operation];
+      return matched?.availability.blocked[operation];
     } catch {
-      apply([{ agentId, availability: UNREACHABLE }], false);
+      apply([{ agentId: cardId, availability: UNREACHABLE }], false);
       return UNREACHABLE.issue!;
     }
   }, [apply, hostId, store]);

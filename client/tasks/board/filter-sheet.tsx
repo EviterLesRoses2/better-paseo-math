@@ -171,6 +171,23 @@ export function FilterSheetBody(props: {
             </>
           ) : null}
           {!props.phone && !props.tablet && props.laneWidth ? range : null}
+          {(options.hosts?.length ?? 0) > 1 || (board.params.hostIds?.length ?? 0) > 0 ? (
+            <CollapsibleGroup title={strings.host} icon="Server" theme={theme} testID="filter-sheet-hosts">
+              {(shown.hosts?.length ?? 0) === 0 ? <Muted text={strings.noOptions} theme={theme} /> : null}
+              <ChipWrap>
+                {(shown.hosts ?? []).map((host) => (
+                  <Chip
+                    key={host.id}
+                    option={host}
+                    theme={theme}
+                    pill={props.phone}
+                    leading={<Icon name="Server" size={14} color={host.on ? colors.foreground : colors.foregroundMuted} />}
+                    onPress={() => setParams((p) => ({ ...p, hostIds: toggleItem(p.hostIds ?? [], host.id) }))}
+                  />
+                ))}
+              </ChipWrap>
+            </CollapsibleGroup>
+          ) : null}
           <CollapsibleGroup title={strings.agent} icon="Bot" theme={theme} testID="filter-sheet-agents">
             {shown.agents.length === 0 ? <Muted text={strings.noOptions} theme={theme} /> : null}
             <ChipWrap>
@@ -210,7 +227,7 @@ export function FilterSheetBody(props: {
         </View>
         <View testID="filter-sheet-projects" style={{ paddingHorizontal: inset, paddingBottom: projectsOpen ? 8 : 0, ...(projectsOpen && (projectSearching || projectQuery.trim() !== "") && viewport > 0 ? { minHeight: viewport } : null) }}>
           {projectsOpen && shown.projects.length > 0 && projects.length === 0 ? <Muted text={strings.menuSearch.empty} theme={theme} /> : null}
-          {projectsOpen ? <ChipWrap>{projects.map((project) => <Chip key={project.id} option={project} theme={theme} leading={<ProjectIcon location={project.group} size={16} hostId={board.hostId} />} onPress={() => setParams((p) => toggleProject(p, project))} />)}</ChipWrap> : null}
+          {projectsOpen ? <ChipWrap>{projects.map((project) => <Chip key={project.id} option={project} theme={theme} leading={<ProjectIcon location={project.group} size={16} hostId={project.group.hostId ?? board.hostId} />} onPress={() => setParams((p) => toggleProject(p, project))} />)}</ChipWrap> : null}
         </View>
         <View testID="filter-sheet-workspace-header" onLayout={(event: LayoutChangeEvent) => (workspacesY.current = event.nativeEvent.layout.y)} style={{ paddingHorizontal: inset, backgroundColor: props.phone ? colors.surface0 : colors.surface1 }}>
           <CollapsibleTitle text={strings.workspace} icon="FolderGit2" theme={theme} open={workspacesOpen} onPress={() => { setSearching(false); setWorkspacesOpen((value) => !value); }} testID="filter-sheet-workspaces-toggle" />
@@ -236,7 +253,7 @@ export function FilterSheetBody(props: {
           {workspacesOpen ? groups.map((group, index) => (
             <View key={group.projectId || "missing"}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingTop: index === 0 ? 0 : 10, paddingBottom: 6 }}>
-                {group.projectId ? <ProjectIcon location={group} size={16} hostId={board.hostId} /> : null}
+                {group.projectId ? <ProjectIcon location={group} size={16} hostId={group.hostId ?? board.hostId} /> : null}
                 <Text style={{ fontSize: F.sm, color: colors.foreground }}>{group.projectName}</Text>
               </View>
               <ChipWrap>

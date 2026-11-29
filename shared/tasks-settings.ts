@@ -20,6 +20,7 @@ export const CARD_FIELDS = [
   "provider",
   "model",
   "thinking",
+  "host",
   "project",
   "projectIcon",
   "workspace",
@@ -76,6 +77,7 @@ export const CARD_PRESETS: Readonly<Record<DensityPreset, CardFieldPreset>> = {
       provider: false,
       model: true,
       thinking: true,
+      host: false,
       project: false,
       projectIcon: false,
       workspace: false,
@@ -97,12 +99,13 @@ export const CARD_PRESETS: Readonly<Record<DensityPreset, CardFieldPreset>> = {
       provider: true,
       model: true,
       thinking: true,
+      host: true,
       project: true,
       projectIcon: true,
       workspace: true,
       branch: true,
       gitStatus: false,
-      folder: true,
+      folder: false,
       path: false,
       labels: true,
       pullRequest: false,
@@ -118,6 +121,7 @@ export const CARD_PRESETS: Readonly<Record<DensityPreset, CardFieldPreset>> = {
       provider: true,
       model: true,
       thinking: true,
+      host: true,
       project: true,
       projectIcon: true,
       workspace: true,
@@ -190,13 +194,25 @@ export const DEFAULT_TASKS_SETTINGS: TasksSettings = tasksSettingsSchema.parse({
 export const TASKS_SETTINGS = defineSettings({
   id: "tasks",
   scope: "host",
-  version: 2,
+  version: 3,
   schema: tasksSettingsSchema,
   migrate(values, fromVersion) {
-    if (fromVersion >= 2 || !values || typeof values !== "object" || Array.isArray(values)) return values;
+    if (fromVersion >= 3 || !values || typeof values !== "object" || Array.isArray(values)) return values;
     const record = values as Record<string, unknown>;
-    const card = record.card && typeof record.card === "object" && !Array.isArray(record.card) ? record.card as Record<string, unknown> : {};
-    return { ...record, card: { ...card, plan: card.plan ?? record.density !== "minimal" } };
+    const rawCard = record.card && typeof record.card === "object" && !Array.isArray(record.card) ? record.card as Record<string, unknown> : {};
+    const card: Record<string, unknown> = { ...rawCard };
+    if (fromVersion < 2) {
+      card.plan = card.plan ?? record.density !== "minimal";
+    }
+    if (fromVersion < 3) {
+      card.host = card.host ?? (record.density !== "minimal");
+      if (record.density === "standard" || record.density === undefined) {
+        card.folder = false;
+      } else if (record.density === "minimal") {
+        card.folder = card.folder ?? false;
+      }
+    }
+    return { ...record, card };
   },
 });
 

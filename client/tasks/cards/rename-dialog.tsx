@@ -1,10 +1,12 @@
 import { SHEET_SURFACE_INSET, SHEET_SURFACE_PADDING, sheetButtonStyle, sheetFooterStyle } from "../../ui/tokens/sheet";
 import React, { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
+import type { PaseoApi } from "@getpaseo/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { tasksRenameRpc } from "../../../shared/tasks-rpc";
+import { getHostBridge } from "../host-bridge";
 import { TaskText as Text, TasksTypography, HOST_FONT as F, HOST_LINE, taskControlHeight, useTasksFontScale } from "../typography";
 import type { cardStrings } from "./strings";
 import { useTitleUpdateControl, useTitleUpdateState } from "../actions/title-update";
@@ -13,6 +15,11 @@ import { SpinnerRing } from "./status-icon";
 
 export function TaskRenameDialog(props: {
   agentId: string;
+  rawAgentId?: string;
+  hostId?: string;
+  boardHostId?: string;
+  paseo?: PaseoApi;
+  canRename?: boolean;
   title: string;
   strings: ReturnType<typeof cardStrings>;
   theme: PluginTheme;
@@ -22,8 +29,17 @@ export function TaskRenameDialog(props: {
   autoTitleBlockedReason?: string;
   onClose(): void;
 }) {
+  const defaultPaseo = usePaseo();
+  const targetPaseo = props.paseo ?? defaultPaseo;
+  const targetAgentId = props.rawAgentId ?? props.agentId;
+  const isRemote = Boolean(props.hostId && props.boardHostId && props.hostId !== props.boardHostId);
+  const remoteBridge = isRemote ? getHostBridge(props.hostId) : null;
   const rename = useRpc(tasksRenameRpc);
-  const preview = useTitleUpdateControl(usePaseo(), "preview");
+  const preview = useTitleUpdateControl(targetPaseo, "preview", isRemote ? {
+    primaryHostId: props.boardHostId,
+    hostIdFor: () => props.hostId,
+    rawIdFor: () => targetAgentId,
+  } : undefined);
   const generated = useTitleUpdateState(preview, props.agentId);
   const [title, setTitle] = useState(props.title);
   const [contentHeight, setContentHeight] = useState(0);
@@ -44,15 +60,18 @@ export function TaskRenameDialog(props: {
   const InputContainer = mobile ? ScrollView : View;
   const colors = props.theme.colors;
   const inputLineHeight = Math.round(HOST_LINE.base * scale);
-  const disabled = !!props.blockedReason || pending || generating || !title.trim() || title.trim() === props.title;
-  const autoDisabled = !!props.blockedReason || !!props.autoTitleBlockedReason || pending || generating || props.autoTitlePending === true;
+  const renameUnavailable = props.canRename === false || (isRemote && !remoteBridge);
+  const disabled = renameUnavailable || !!props.blockedReason || pending || generating || !title.trim() || title.trim() === props.title;
+  const autoDisabled = renameUnavailable || !!props.blockedReason || !!props.autoTitleBlockedReason || pending || generating || props.autoTitlePending === true;
   const save = async () => {
     if (saving.current || disabled) return;
     saving.current = true;
     setPending(true);
     setError(null);
     try {
-      const result = await rename({ agentId: props.agentId, title: title.trim() });
+      const result = isRemote
+        ? await remoteBridge!.rename({ agentId: targetAgentId, title: title.trim() })
+        : await rename({ agentId: targetAgentId, title: title.trim() });
       if (!result.ok) {
         setError(props.strings.renameFailed(result.error ?? "Unknown error."));
         return;
@@ -65,7 +84,7 @@ export function TaskRenameDialog(props: {
       setPending(false);
     }
   };
-  const automatic = props.canAutoTitle ? (
+  const automatic = props.canAutoTitle && !renameUnavailable ? (
     <Pressable testID="task-rename-auto-title" accessibilityRole="button" accessibilityLabel={props.strings.generateTitle}
       accessibilityState={{ disabled: autoDisabled, busy: generating || props.autoTitlePending === true }} disabled={autoDisabled}
       onPress={() => {
@@ -92,7 +111,7 @@ export function TaskRenameDialog(props: {
               scrollEnabled={mobile}
               onContentSizeChange={Platform.OS === "web" ? (event) => setContentHeight(event.nativeEvent.contentSize.height) : undefined}
               onChangeText={(value) => { setTitle(value); setError(null); }}
-              editable={!props.blockedReason && !pending && !generating}
+              editable={!renameUnavailable && !props.blockedReason && !pending && !generating}
               autoFocus
               selectTextOnFocus
               returnKeyType="done"
