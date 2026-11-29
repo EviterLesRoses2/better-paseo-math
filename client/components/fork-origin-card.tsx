@@ -6,6 +6,7 @@ import type { ForkOrigin } from "../../shared/conversation-actions-rpc";
 import { conversationStrings } from "../i18n/conversation-strings";
 import { resolveLanguage } from "../i18n/settings-strings";
 import { useEnhancerPreferences } from "../preferences";
+import { selectionColorProps } from "./text-selection";
 import { radiusV2, useThemeTokens } from "./theme-tokens";
 
 export function ForkOriginCard({ item, theme, layout }: PluginTimelineItemProps<ForkOrigin>) {
@@ -24,7 +25,7 @@ export function ForkOriginCard({ item, theme, layout }: PluginTimelineItemProps<
       <Text numberOfLines={1} style={{ flex: 1, color: tokens.foregroundMuted, fontFamily: tokens.fontUi }}>{title}</Text>
       <Icon name={open ? "ChevronUp" : "ChevronDown"} size={15} color={tokens.foregroundMuted} />
     </Pressable>
-    {open ? <Text selectable style={{ padding: 12, color: tokens.foreground, fontFamily: tokens.fontUi }}>
+    {open ? <Text selectable {...selectionColorProps()} style={{ padding: 12, color: tokens.foreground, fontFamily: tokens.fontUi }}>
       {transcriptExcerpt || summaryLines.join("\n") || nodePreview}
     </Text> : null}
   </View>;

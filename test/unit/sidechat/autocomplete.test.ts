@@ -24,7 +24,7 @@ it("findActiveFileMention and applyFileMentionReplacement match Paseo @files beh
   });
 
   // Email addresses must NOT trigger @files
-  expect(findActiveFileMention({ text: "contact oli@anydream.dev", cursorIndex: 24 })).toBe(null);
+  expect(findActiveFileMention({ text: "contact user@example.com", cursorIndex: 24 })).toBe(null);
 
   // Whitespace after `@` closes mention
   expect(findActiveFileMention({ text: "Check @client/web.ts now", cursorIndex: 24 })).toBe(null);

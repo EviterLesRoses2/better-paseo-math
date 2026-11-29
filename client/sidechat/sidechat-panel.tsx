@@ -1,5 +1,6 @@
 import { itemRootFont } from "../components/host-font-escape";
 import { pluginRoot } from "../components/focus-ring";
+import { selectionColorProps } from "../components/text-selection";
 import { surfaceProps } from "../components/view-props";
 import { useEnhancerPreferences } from "../preferences";
 import { PreferenceSyncSlot } from "../state/preference-sync-slot";
@@ -2402,6 +2403,7 @@ function SidechatSurface({
               >
                 <Text
                   selectable
+                  {...selectionColorProps()}
                   style={{
                     fontFamily: appearance.monoFontFamily,
                     fontSize: appearance.codeFontSize,

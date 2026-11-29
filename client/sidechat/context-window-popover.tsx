@@ -369,7 +369,7 @@ export function ContextWindowPopover({
         </Text>
       ) : null}
 
-      {/* Account Email Footer (`oli.where@anydream.dev`) */}
+      {/* Account Email Footer (`user@example.com`) */}
       {card.accountLabel ? (
         <Text
           numberOfLines={1}

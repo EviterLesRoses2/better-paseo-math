@@ -4,6 +4,7 @@ import { ReasoningCard } from "../components/reasoning-trace";
 import { TaskList } from "../components/task-list";
 import { todoTaskListData } from "../components/todo-task-list-data";
 import { radiusV2, space, useThemeTokens, type ExtendedThemeTokens } from "../components/theme-tokens";
+import { selectionColorProps } from "../components/text-selection";
 import { ToolCallout } from "../components/tool-callouts";
 import { isImagePath, useImageFile } from "../image-file";
 import { revealWithSetting } from "../i18n/file-open-error";
@@ -181,6 +182,7 @@ const UserMessageRow = memo(function UserMessageRow({
           >
             <Text
               selectable
+              {...selectionColorProps()}
               style={{
                 fontFamily: appearance.monoFontFamily,
                 fontSize: Math.max(11, appearance.codeFontSize - 1),
@@ -206,6 +208,7 @@ const UserMessageRow = memo(function UserMessageRow({
           >
             <Text
               selectable
+              {...selectionColorProps()}
               style={{
                 fontFamily: appearance.monoFontFamily,
                 fontSize: appearance.codeFontSize,
@@ -220,6 +223,7 @@ const UserMessageRow = memo(function UserMessageRow({
 
         <Text
           selectable
+          {...selectionColorProps()}
           style={{
             fontFamily: tokens.fontUi,
             fontSize: appearance.contentFontSize,

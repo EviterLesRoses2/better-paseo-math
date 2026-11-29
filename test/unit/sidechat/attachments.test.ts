@@ -22,7 +22,7 @@ it("detectForgeFromRemoteUrl and resolveForgePresentation handle GitHub, GitLab,
   expect(detectForgeFromRemoteUrl("git@github.com:Norman-else/paseo-better-sidechat.git")).toBe("github");
   expect(detectForgeFromRemoteUrl("https://gitlab.com/acme/platform.git")).toBe("gitlab");
   expect(detectForgeFromRemoteUrl("https://codeberg.org/org/repo")).toBe("codeberg");
-  expect(detectForgeFromRemoteUrl("ssh://git@gitea.example.internal:2222/org/repo.git")).toBe("gitea");
+  expect(detectForgeFromRemoteUrl("ssh://git@gitea.example.com:2222/org/repo.git")).toBe("gitea");
   expect(detectForgeFromRemoteUrl(null)).toBe("github");
 
   const gh = resolveForgePresentation("github");
