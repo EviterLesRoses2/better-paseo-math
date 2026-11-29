@@ -41,7 +41,7 @@ import { PathText } from "../../client/ui/path-text";
 import { CurrentMarker } from "../../client/details/current-marker";
 import { useReducedMotion } from "../../client/ui/use-reduced-motion";
 import { BlockPlacementContext, type BlockEntry } from "../../client/details/contracts";
-import { buildThemeTokens } from "../../client/components/theme-tokens";
+import { buildThemeTokens, radiusV2 } from "../../client/components/theme-tokens";
 import { ToolCallout, toolRowCopyItems } from "../../client/components/tool-callouts";
 import { ReasoningCard } from "../../client/components/reasoning-trace";
 import { TaskActivityRow } from "../../client/components/task-activity-row";
@@ -50,6 +50,7 @@ import { MarkdownView } from "../../client/components/markdown/markdown-view";
 import { classifyTool, type ToolCallView } from "../../client/tools/classify";
 import { resetEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
 import { Animated, StyleSheet } from "./helpers/rn-mock";
+import { MENU } from "../../client/ui/menu/menu-model";
 import { ToolbarCopyButton } from "../../client/ui/toolbar-button";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,8 +69,9 @@ function render(element: React.ReactElement, placed = true) {
       if (!state.handlers.has(key)) state.handlers.set(key, new Set()); state.handlers.get(key)!.add(fn);
     },
     removeEventListener: (key: string, fn: (event: unknown) => void) => state.handlers.get(key)?.delete(fn),
-    setAttribute() {}, showPopover: state.showPopover, hidePopover: state.hidePopover,
-    ownerDocument: { addEventListener() {}, removeEventListener() {} },
+    setAttribute() {}, showPopover: state.showPopover, hidePopover: state.hidePopover, style: {}, matches: () => true,
+    contains: () => false,
+    ownerDocument: { addEventListener() {}, removeEventListener() {}, defaultView: { addEventListener() {}, removeEventListener() {}, getSelection: () => null } },
   }) }); });
   return renderer!;
 }
@@ -95,15 +97,36 @@ afterEach(() => {
 });
 
 describe("details row press zones and registration", () => {
-  it.each([false, true])("rounds the row using its rendered height (compact=%s)", (compact) => {
+  it.each([
+    { surface: "#ffffff", foreground: "#111111", alpha: 0.06 },
+    { surface: "#181818", foreground: "#eeeeee", alpha: 0.08 },
+  ])("uses a translucent highlight over plain and striped $surface backgrounds", ({ surface, foreground, alpha }) => {
+    const themed = buildThemeTokens({ surface0: surface, surface1: surface, surface2: surface, border: surface,
+      foreground, foregroundMuted: foreground, accent: "#0000ff", accentForeground: "#ffffff",
+      statusSuccess: "#198754", statusWarning: "#a36a00", statusDanger: "#d92d20" });
+    render(header({ tokens: themed }));
+    act(() => row().props.onHoverIn());
+    const fill = StyleSheet.flatten(row().props.style).backgroundColor as string;
+    const match = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(fill);
+    expect(match).not.toBeNull();
+    expect(Number(match![4])).toBe(alpha);
+    const background = parseInt(surface.slice(1, 3), 16);
+    const ink = Number(match![1]);
+    const stripe = background * (1 - 0.04) + ink * 0.04;
+    const composite = (base: number) => base * (1 - alpha) + ink * alpha;
+    expect(Math.abs(composite(background) - background)).toBeGreaterThan(5);
+    expect(Math.abs(composite(stripe) - stripe)).toBeGreaterThan(5);
+    expect(composite(stripe)).not.toBe(composite(background));
+  });
+  it.each([false, true])("uses the footer button radius for row highlights (compact=%s)", (compact) => {
     const toggle = vi.fn();
     render(header({ compact, onToggle: toggle }));
     const expectedHeight = compact ? tokens.typography.block.rowHeight.compact : tokens.typography.block.rowHeight.desktop;
-    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ height: expectedHeight, borderRadius: expectedHeight / 2 });
+    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ height: expectedHeight, borderRadius: radiusV2.block });
     act(() => row().props.onHoverIn());
-    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ borderRadius: expectedHeight / 2, backgroundColor: tokens.v2.surface1 });
+    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ borderRadius: radiusV2.block, backgroundColor: tokens.row.hover });
     act(() => row().props.onPressIn());
-    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ borderRadius: expectedHeight / 2, backgroundColor: tokens.v2.surface2 });
+    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ borderRadius: radiusV2.block, backgroundColor: tokens.row.hover });
     act(() => row().props.onPressOut());
   });
   it("registers, updates the render thunk and releases only on unmount", () => {
@@ -145,7 +168,7 @@ describe("details row press zones and registration", () => {
     expect(buttons().some((node) => node.props.testID === "details-chevron")).toBe(false);
     act(() => row().props.onPress());
     expect(state.open).not.toHaveBeenCalled(); expect(toggle).not.toHaveBeenCalled();
-    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.v2.surface2);
+    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.row.hover);
     act(() => { vi.advanceTimersByTime(120); }); expect(StyleSheet.flatten(row().props.style).backgroundColor).toBeUndefined();
     expect(state.register.mock.calls[0]![0]).toMatchObject({ hasBody: false, navigable: false });
     act(() => row().props.onLongPress()); expect(menuLabels()).toEqual(["Copy title"]);
@@ -153,11 +176,13 @@ describe("details row press zones and registration", () => {
   it("expands on every pointer click, Cmd/Ctrl and the panel's current row included", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const toggle = vi.fn(); render(header({ onToggle: toggle }));
+    expect(row().props.dataSet).toEqual({ bcworkdetails: "call:preview" });
     act(() => row().props.onPress({ nativeEvent: { metaKey: true } })); expect(toggle).toHaveBeenCalledOnce();
     act(() => row().props.onPress({ nativeEvent: { ctrlKey: true } })); expect(toggle).toHaveBeenCalledTimes(2);
     // Opened on purpose from the menu, the panel marks this row; a click on it expands, the panel stays.
     act(() => row().props.onLongPress()); act(() => buttons("Open details")[0]!.props.onPress());
-    expect(state.open).toHaveBeenCalledWith("agent", "call:preview");
+    // Under a pointer the menu docks the panel at the side, as the hover's "Open in panel" does.
+    expect(state.open).toHaveBeenCalledWith("agent", "call:preview", { form: "side" });
     act(() => { state.current = "call:preview"; renderer!.update(wrap(header({ onToggle: toggle }))); });
     act(() => row().props.onPress()); expect(toggle).toHaveBeenCalledTimes(3);
     expect(state.close).not.toHaveBeenCalled(); expect(state.open).toHaveBeenCalledOnce();
@@ -176,12 +201,12 @@ describe("details row press zones and registration", () => {
     act(() => row().props.onLongPress()); expect(menuLabels()).toEqual([]);
     act(() => row().props.onTouchStart({ nativeEvent: { pageX: 50, pageY: 200 } }));
     act(() => row().props.onLongPress()); expect(menuLabels()).toHaveLength(3);
+    // The plugin's one menu (the task board's): 6 pt rounded rows, a fill under the hovered one.
     const item = buttons("Copy command")[0]!;
-    const itemStyle = StyleSheet.flatten(item.props.style);
-    expect(itemStyle.borderRadius).toBe(Number(itemStyle.height) / 2);
+    expect(StyleSheet.flatten(item.props.style).borderRadius).toBe(MENU.rowRadius);
     act(() => item.props.onHoverIn());
-    expect(StyleSheet.flatten(buttons("Copy command")[0]!.props.style).backgroundColor).toBe(tokens.v2.surface2);
-    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.v2.surface2);
+    expect(StyleSheet.flatten(buttons("Copy command")[0]!.props.style).backgroundColor).not.toBe("transparent");
+    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.row.hover);
     expect(renderer!.root.findByType("Modal" as never).props.animationType).toBe("none");
     act(() => buttons("Close menu")[0]!.props.onPress());
     expect(menuLabels()).toEqual([]);
@@ -192,8 +217,8 @@ describe("details row press zones and registration", () => {
     act(() => state.handlers.get("contextmenu")!.forEach((fn) => fn(event)));
     expect(event.preventDefault).toHaveBeenCalled(); expect(state.showPopover).toHaveBeenCalledOnce();
     expect(menuLabels()).toEqual(["Copy command", "Open details", "Expand in timeline"]);
-    act(() => buttons("Close menu")[0]!.props.onPress()); expect(state.hidePopover).toHaveBeenCalledOnce();
     act(() => renderer!.unmount()); renderer = undefined;
+    expect(state.hidePopover).toHaveBeenCalledOnce();
     expect(state.handlers.get("contextmenu")!.size).toBe(0);
   });
   it("copies the requested item and expands a folded row or collapses an opened one", async () => {
@@ -225,6 +250,22 @@ const fixtures: Array<[string, ToolCallView, string[]]> = [
   } }), ["Copy result", "Copy arguments"]],
 ];
 describe("tool menu copy order", () => {
+  it("uses the copy icon for a search query", () => {
+    expect(toolRowCopyItems(fixtures[3]![1], (path) => path)[0]).toMatchObject({ id: "query", icon: "Copy" });
+  });
+  it("keeps a step number in the same hover and press area as the tool row", () => {
+    const data = fixtures[0]![1];
+    render(<ToolCallout data={data} tokens={tokens} leading={{ width: 24, content: <React.Fragment>12</React.Fragment> }} />, false);
+    expect(textOf(row())).toContain("12");
+    expect(StyleSheet.flatten(row().props.style)).toMatchObject({ marginHorizontal: -12, paddingHorizontal: 12 });
+    act(() => row().props.onHoverIn());
+    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.row.hover);
+    act(() => row().props.onPress());
+    expect(row().props.accessibilityState).toEqual({ expanded: true });
+    expect(textOf(row())).toContain("12");
+    act(() => row().props.onPress());
+    expect(row().props.accessibilityState).toEqual({ expanded: false });
+  });
   it.each(fixtures)("renders %s copies in design order", (_name, data, expected) => {
     render(<ToolCallout data={data} tokens={tokens} previewKey="tool:preview" />);
     act(() => row().props.onLongPress());
@@ -341,6 +382,8 @@ describe("other detail callers", () => {
     act(() => renderer!.update(wrap(<TaskList data={{ ...todo, tasks: tasks.map((task) => ({ ...task, status: "completed" })) }} tokens={tokens} compact={compact} />)));
     expect(progress()).toHaveLength(0);
     expect(renderer!.root.findAll((node) => String(node.type) === "View" && node.props.name === "CircleCheck" && node.props.color === tokens.success)).toHaveLength(1);
+    const drawn = renderer!.root.findAll((node) => String(node.type) === "Text").map(textOf);
+    expect(drawn).toContain("Tasks"); expect(drawn).toContain("All done");
   });
   it("opens the checklist row menu from a task title instead of the old press preview", () => {
     render(<TaskList data={todo} tokens={tokens} />);
@@ -348,7 +391,7 @@ describe("other detail callers", () => {
     expect(title.props.delayLongPress).toBe(500);
     act(() => title.props.onLongPress());
     expect(menuLabels()).toEqual(["Copy", "Open details", "Collapse in timeline"]);
-    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.v2.surface2);
+    expect(StyleSheet.flatten(row().props.style).backgroundColor).toBe(tokens.row.hover);
     expect(renderer!.root.findAll((node) => node.props.testID === "hover-preview")).toHaveLength(0);
   });
   it("keeps a task activity key stable across data updates", () => {
@@ -405,7 +448,7 @@ describe("current marker", () => {
     expect(instances()).toHaveLength(1);
     const instance = instances()[0];
     expect(painted()).toHaveLength(1);
-    expect(StyleSheet.flatten(painted()[0]!.props.style).borderRadius).toBe(Number(StyleSheet.flatten(row().props.style).height) / 2);
+    expect(StyleSheet.flatten(painted()[0]!.props.style).borderRadius).toBe(radiusV2.block);
     act(() => { state.current = null; state.linger = "call:preview"; state.marker = "linger"; renderer!.update(wrap(header())); });
     expect(painted()).toHaveLength(1);
     expect(timing).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { sidebarSurface } from "../../client/ui/tokens/sidebar-shadow";
 import { resetUpdateIndicatorsForTests } from "../../client/tasks/board/update-indicator";
 import { resetAgentUpdatesForTests } from "../../client/agent-updates";
 import React from "react";
@@ -12,6 +13,11 @@ vi.mock("react-native", async () => {
   const AppState = { currentState: "active", addEventListener: () => ({ remove() {} }) };
   return { ...rn, AppState, findNodeHandle: (node: { nativeTag?: number } | null) => node?.nativeTag ?? null, default: { ...rn.default, AppState } };
 });
+// Board layout tests do not provide a DOM; the selection controller has its own DOM tests.
+vi.mock("../../client/components/selection-actions", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../client/components/selection-actions")>(),
+  useSelectionActions() {},
+}));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   // The plugin imports all of these from `client/ui` now; where both mocks name a key, the UI one wins.
   const fromReactNative = await (async () => {
@@ -92,6 +98,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
   usePaseo: () => paseo,
   useRpc: (contract: { name: string }) => (input: { agentIds?: string[] }) => Promise.resolve(contract.name === "tasks.availability" ? { entries: input.agentIds!.map((agentId) => ({ agentId, availability: { issue: null, blocked: {} } })) } : contract.name === "settings.agent-updates" ? host.agentUpdates : contract.name === "settings.update-check" ? host.updateState : { stop: host.canStop }),
   useSettings: (definition: { id: string }) => {
+    if (definition.id === "presentation" || definition.id === "timeline-translation") return { status: "loading" };
     const values = definition.id === "title-generation" ? host.titleSettings : host.settings;
     return values ? { status: "ready", values, revision: "1", saving: false, saveError: null, save: host.save, reload: host.reload } : { status: "loading" };
   },
@@ -204,6 +211,7 @@ const theme = {
     statusDanger: "#d92d20",
   },
 } as never;
+const sidebarThemeColors = (theme as { colors: { accent: string; border: string } }).colors;
 
 let renderer: ReturnType<typeof TestRenderer.create> | undefined;
 const openAgent = vi.fn();
@@ -687,7 +695,7 @@ describe("search coverage render isolation", () => {
   it.each([false, true])("updates counts without redrawing lane rows (phone=%s)", async (phone) => {
     const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }>; byId: Map<string, TaskCard> } }).__handle;
     const saved = { lanes: handle.lanes, byId: handle.byId };
-    const task = { ...handle.lanes.needs_input!.cards[0]!, id: `coverage-render-${phone}`, title: "coverage probe", closed: false };
+    const task = { ...handle.lanes.needs_input!.cards[0]!, id: `coverage-render-${phone}`, title: "coverage probe", closed: false, autoReadTimeline: true };
     handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input!, cards: [task] } };
     handle.byId = new Map(handle.byId).set(task.id, task);
     let finish!: () => void;
@@ -812,7 +820,7 @@ describe("Tasks search coverage and centred toolbar", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }>; byId: Map<string, TaskCard> } }).__handle;
     const saved = { lanes: handle.lanes, byId: handle.byId };
-    const task = { ...handle.lanes.needs_input!.cards[0]!, id: "coverage-in-field", title: "badge probe", closed: false };
+    const task = { ...handle.lanes.needs_input!.cards[0]!, id: "coverage-in-field", title: "badge probe", closed: false, autoReadTimeline: true };
     handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input!, cards: [task] } };
     handle.byId = new Map(handle.byId).set(task.id, task);
     let finish!: () => void;
@@ -1684,9 +1692,10 @@ describe("Tasks board, desktop", () => {
       expect(font(pillText)).toBeLessThan(font(meta));
       const sort = text("Sort").parent!;
       act(() => hostParentOf(sort)!.props.onPress());
-      expect(font(text("Default order"))).toBe(base);
+      // Menu rows are the shared menu's 13 on 30, grown with the host's UI size.
+      expect(font(text("Default order"))).toBe(Math.round(13 * base / 14));
       const row = hostParentOf(text("Default order"))!;
-      expect(StyleSheet.flatten(row.props.style).height).toBe(Math.round(32 * Math.max(1, base / 14)));
+      expect(StyleSheet.flatten(row.props.style).height).toBe(Math.round(30 * Math.max(1, base / 14)));
     } finally {
       act(() => renderer?.unmount());
       renderer = undefined;
@@ -2199,9 +2208,11 @@ describe("Tasks board, desktop", () => {
     layOut(2000);
     const sidebar = StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style);
     const filters = StyleSheet.flatten(hostsById("filter-bar")[0]!.props.style);
-    expect(sidebar.paddingLeft).toBe(10);
+    expect(sidebar).toMatchObject(sidebarSurface("#ffffff", false));
+    expect(sidebar.borderLeftWidth ?? 0).toBe(0);
+    expect(sidebar.paddingLeft).toBe(6);
     expect(sidebar.paddingRight + sidebar.right).toBe(filters.paddingRight);
-    expect(sidebar.width - sidebar.paddingLeft - sidebar.paddingRight).toBe(366);
+    expect(sidebar.width - sidebar.paddingLeft - sidebar.paddingRight).toBe(370);
     expect(lanesScroll().props.contentContainerStyle.width).toBe(2000 - 380 - 12);
   });
 
@@ -2537,20 +2548,9 @@ describe("Tasks board, desktop", () => {
       const handleStyle = StyleSheet.flatten(handle.props.style);
       expect(handleStyle.left).toBe(0);
       expect(handleStyle.width).toBeLessThanOrEqual(panel.paddingLeft);
-      expect(handle.findAll((node) => typeof node.type === "string" && node.props.testID === "sidebar-resize-grabber")).toHaveLength(1);
-      const grabberOpacity = () => StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style).opacity;
-      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({
-        transitionProperty: "opacity", transitionDuration: "150ms", transitionTimingFunction: "ease-out",
-      });
-      expect(grabberOpacity()).toBe(0);
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerEnter());
-      expect(grabberOpacity()).toBe(0.5);
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerLeave());
-      expect(grabberOpacity()).toBe(0);
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerEnter());
+      expect(handle.findAll((node) => typeof node.type === "string" && node.props.testID === "sidebar-resize-grabber")).toHaveLength(0);
+      expect(handle.findAll((node) => node.props.dataSet?.bcresizetrack === "").length).toBeGreaterThan(0);
       act(() => handle.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerLeave());
-      expect(grabberOpacity()).toBe(0.5);
       const sidebar = () => hostsById("details-sidebar")[0]!;
       const layoutSidebar = (width: number) => sidebar().props.onLayout({ nativeEvent: { layout: { width, height: 800 } } });
       act(() => layoutSidebar(380));
@@ -2566,7 +2566,6 @@ describe("Tasks board, desktop", () => {
       expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).width).toBe(430);
       expect(laneWidths()).toEqual(originalWidths);
       act(() => listeners.get("pointerup")!({ pageX: 950, clientY: 200 }));
-      expect(grabberOpacity()).toBe(0);
       expect(readSidebarPreference().width).toBe(430);
       expect(laneWidths()).toEqual(originalWidths);
       act(() => hostsById("sidebar-switch")[0]!.props.onPress());
@@ -2596,10 +2595,12 @@ describe("Tasks board, desktop", () => {
     vi.stubGlobal("cancelAnimationFrame", clearTimeout);
     // Page nodes for the column, the handle and the indicator: what a drag frame writes to.
     const nodes = new Map<string, { style: Record<string, string> }>();
+    const setAttribute = vi.fn();
+    const removeAttribute = vi.fn();
     const createNodeMock = (element: React.ReactElement) => {
       const id = (element.props as { testID?: string }).testID;
       if (id !== "sidebar-slot" && id !== "sidebar-inline" && id !== "sidebar-resize") return null;
-      const node = { style: {} as Record<string, string>, setAttribute() {}, removeAttribute() {}, getBoundingClientRect: () => ({ top: 0, height: 800 }) };
+      const node = { style: {} as Record<string, string>, setAttribute, removeAttribute, getBoundingClientRect: () => ({ top: 0, height: 800 }) };
       nodes.set(id, node);
       return node;
     };
@@ -2611,6 +2612,7 @@ describe("Tasks board, desktop", () => {
       expect(drawnWidth()).toBe(380);
       expect(row().props.scrollEnabled).toBe(false);
       act(() => hostsById("sidebar-resize")[0]!.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
+      expect(setAttribute).not.toHaveBeenCalled();
       const drawn = new Set<number>();
       let pageX = 1000;
       const frame = (to: number) => {
@@ -2620,6 +2622,7 @@ describe("Tasks board, desktop", () => {
         drawn.add(drawnWidth());
       };
       for (let delta = 1; delta <= 40; delta++) frame(1000 - delta);
+      expect(setAttribute).toHaveBeenCalledWith("data-bcresizing", "");
       // Every frame reached the page; the board drew the first one only, the lanes' view holding.
       expect(nodes.get("sidebar-inline")!.style.width).toBe("420px");
       expect(nodes.get("sidebar-slot")!.style.width).toBe("432px");
@@ -2635,6 +2638,7 @@ describe("Tasks board, desktop", () => {
       expect(drawn.size).toBe(before);
       expect(nodes.get("sidebar-inline")!.style.width).toBe(`${380 + 1000 - pageX}px`);
       act(() => listeners.get("pointerup")!({ pageX, clientY: 200 }));
+      expect(removeAttribute).toHaveBeenCalledWith("data-bcresizing");
       expect(drawnWidth()).toBe(380 + 1000 - pageX);
       expect(readSidebarPreference().width).toBe(380 + 1000 - pageX);
       expect(listeners.has("pointermove")).toBe(false);
@@ -2653,6 +2657,7 @@ describe("Tasks board, desktop", () => {
     const sidebar = () => hostsById("details-sidebar")[0]!;
     const layoutSidebar = (height: number) => sidebar().props.onLayout({ nativeEvent: { layout: { width: 380, height } } });
     act(() => layoutSidebar(800));
+    expect(sidebar().props.dataSet).toMatchObject({ bcnocomposer: "" });
     const content = sidebar().props.children;
     for (let delta = 1; delta <= 50; delta++) {
       act(() => hostsById("tasks-board-area")[0]!.props.onLayout({ nativeEvent: { layout: { width: 1300 + delta, height: 800 - delta } } }));
@@ -2662,6 +2667,7 @@ describe("Tasks board, desktop", () => {
     // Window resizing still changes lane widths and switches the short-column layout.
     expect(StyleSheet.flatten(hostsById("lane-surface-running")[0]!.props.style).width).toBe((1350 - 48) / 4);
     act(() => layoutSidebar(639));
+    expect(sidebar().props.dataSet).toMatchObject({ bcnocomposer: "" });
     expect(hostsById(selected ? "detail-tab-short-scroll" : "details-sidebar-scroll")).toHaveLength(1);
     act(() => layoutSidebar(640));
     expect(hostsById("details-sidebar-scroll")).toHaveLength(0);
@@ -3037,10 +3043,10 @@ describe("Tasks board, desktop", () => {
     const card = cards().find((node) => node.props.card.id === "sample-running")!;
     await act(async () => card.props.onSelect(card.props.card));
     expect(hostsById("board-sheet")).toHaveLength(1);
-    expect(StyleSheet.flatten(hostsById("board-sheet-content")[0]!.props.style).paddingHorizontal).toBe(12);
+    expect(StyleSheet.flatten(hostsById("board-sheet-content")[0]!.props.style).paddingHorizontal).toBe(8);
     const scroll = hostsById("detail-tab-short-scroll")[0]!;
-    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-12);
-    expect(scroll.props.contentContainerStyle).toEqual({ paddingRight: 12 });
+    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-8);
+    expect(scroll.props.contentContainerStyle).toEqual({ paddingRight: 8 });
     expect(scroll.props.showsVerticalScrollIndicator).toBe(true);
     expect(hostsById("detail-tab-messages")[0]!.props.accessibilityState.selected).toBe(true);
     await act(async () => hostsById("detail-tab-info")[0]!.props.onPress());
@@ -3146,8 +3152,8 @@ describe("Tasks board, desktop", () => {
     act(() => hostsById("sidebar-switch")[0]!.props.onPress());
     const scroll = hostsById("details-sidebar-scroll")[0]!;
     expect(scroll.props.showsVerticalScrollIndicator).toBe(true);
-    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-12);
-    expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBe(12);
+    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-8);
+    expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBe(8);
     expect(hostsById("sidebar-stats")).toHaveLength(1);
   });
 
@@ -3496,7 +3502,7 @@ describe("Tasks board, desktop", () => {
     }
   });
 
-  it.each(["web", "ios", "android"])("on %s drags the sheet by a 16 px strip across its width, and shows the grabber held from the touch down until it lets go", (os) => {
+  it.each(["web", "ios", "android"])("on %s drags the sheet by a 24 px strip across its width, and shows the grabber held from the touch down until it lets go", (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     const timings = holdTimings();
     try {
@@ -3508,8 +3514,8 @@ describe("Tasks board, desktop", () => {
       timings.finish(timings.slide().at(-1)!);
       const handle = () => renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "board-sheet-handle");
       const strip = handle().parent!.parent!;
-      // The strip is the sheet's first row, as wide as the sheet; the handle fills it.
-      expect(StyleSheet.flatten(strip.props.style)).toMatchObject({ height: 16 });
+      // The strip is the sheet's first row, as wide as the sheet; the handle fills it. Its height is the host sheet's.
+      expect(StyleSheet.flatten(strip.props.style)).toMatchObject({ height: 24 });
       expect(StyleSheet.flatten(strip.props.style).width).toBeUndefined();
       expect(StyleSheet.flatten(handle().props.style)).toMatchObject({ flex: 1 });
       // The grip's runs: 90 ms in, 160 ms out (the sheet's own run 200-280 ms).
@@ -3776,12 +3782,20 @@ describe("Tasks board, desktop", () => {
       });
       const max = Math.min(800, viewport - 12 - 612);
       expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
-      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style).opacity).toBe(0.5);
+      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({ width: 3, height: 36, opacity: 0.45 });
+      expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).boxShadow).toBeUndefined();
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-shadow")[0]!.props.style)).toMatchObject({ left: -31, width: 32, overflow: "hidden" });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style)).toMatchObject({ height: 44,
+        experimental_backgroundImage: expect.stringContaining("transparent 0%") });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-bottom")[0]!.props.style)).toMatchObject({ height: 44,
+        experimental_backgroundImage: expect.stringContaining("transparent 100%") });
       expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).paddingLeft).toBeGreaterThan(StyleSheet.flatten(handle().props.style).width);
       const panelStyle = StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style);
       expect(panelStyle.right + panelStyle.paddingRight).toBe(panelStyle.paddingLeft);
-      expect(handle().props.accessibilityValue).toEqual({ min: 260, max, now: 380 });
+      expect(handle().props.accessibilityValue).toEqual({ min: 240, max, now: 380 });
       start();
+      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({ opacity: 1, backgroundColor: sidebarThemeColors.accent });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.accent);
       if (os === "ios") {
         expect(handleSetJSResponder).toHaveBeenCalledWith(expect.any(Number), true);
         expect(flushOperations).toHaveBeenCalledTimes(1);
@@ -3790,10 +3804,11 @@ describe("Tasks board, desktop", () => {
       act(() => handle().props.onPanResponderMove(event(0)));
       expect(width()).toBe(max);
       act(() => handle().props.onPanResponderMove(event(1000)));
-      expect(width()).toBe(260);
+      expect(width()).toBe(240);
       expect(readSidebarPreference().width).toBe(380);
       act(() => handle().props.onPanResponderTerminate());
       expect(width()).toBe(380);
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.border);
       start();
       act(() => handle().props.onPanResponderMove(event(660)));
       expect(width()).toBe(420);
@@ -3805,6 +3820,14 @@ describe("Tasks board, desktop", () => {
       act(() => { renderer!.unmount(); renderer = TestRenderer.create(screen(false)); });
       layOut(viewport);
       expect(width()).toBe(450);
+      start();
+      act(() => handle().props.onPanResponderRelease(event(1000)));
+      expect(width()).toBe(240);
+      act(() => { renderer!.unmount(); renderer = TestRenderer.create(screen(false)); });
+      layOut(viewport);
+      expect(width()).toBe(240);
+      act(() => handle().props.onAccessibilityAction({ nativeEvent: { actionName: "decrement" } }));
+      expect(width()).toBe(240);
     } finally {
       module.mockRestore();
     }
@@ -3826,6 +3849,11 @@ describe("Tasks board, desktop", () => {
     expect(StyleSheet.flatten(hostsById("floating-sidebar-resize")[0]!.props.style).width).toBe(12);
     expect(StyleSheet.flatten(hostsById("sidebar-stat-label-running")[0]!.props.style).fontSize).toBe(Math.round(12 * base / 14 * 0.9));
     expect(hostsById("floating-sidebar-grabber")).toHaveLength(1);
+    expect(StyleSheet.flatten(hostsById("floating-sidebar-grabber")[0]!.props.style)).toMatchObject({ width: 3, height: 36, opacity: 0.45 });
+    expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).boxShadow).toBeUndefined();
+    expect(hostsById("tasks-sidebar-shadow")).toHaveLength(1);
+    expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-bottom")[0]!.props.style)).toMatchObject({ height: 44,
+      experimental_backgroundImage: expect.stringContaining("transparent 100%") });
     layOut(1600);
     expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
     expect(StyleSheet.flatten(hostsById("sidebar-stat-label-running")[0]!.props.style).fontSize).toBe(Math.round(12 * base / 14));
@@ -3860,6 +3888,8 @@ describe("Tasks board, desktop", () => {
         expect(handle().props.onStartShouldSetPanResponder()).toBe(true);
         handle().props.onPanResponderGrant();
       });
+      expect(StyleSheet.flatten(hostsById("floating-sidebar-grabber")[0]!.props.style)).toMatchObject({ opacity: 1, backgroundColor: sidebarThemeColors.accent });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.accent);
       expect(handleSetJSResponder).toHaveBeenCalledWith(expect.any(Number), true);
       expect(flushOperations).toHaveBeenCalledTimes(1);
       expect(width()).toBe(340);
@@ -3871,7 +3901,7 @@ describe("Tasks board, desktop", () => {
         expect(width()).toBe(340 - (x - 560));
         expect(hostsById("tasks-board-area")[0]!.props).toBe(board);
       }
-      for (const [x, expected] of [[600, 300], [660, 240], [700, 210], [740, 210], [680, 220]] as const) {
+      for (const [x, expected] of [[600, 300], [660, 240], [700, 240], [740, 240], [680, 240]] as const) {
         act(() => handle().props.onPanResponderMove(event(x)));
         expect(width()).toBe(expected);
         expect(panel()).toBe(mountedPanel);
@@ -3882,8 +3912,9 @@ describe("Tasks board, desktop", () => {
         if (finish === "release") handle().props.onPanResponderRelease(event(680));
         else handle().props.onPanResponderTerminate();
       });
-      const saved = finish === "release" ? 220 : 340;
+      const saved = finish === "release" ? 240 : 340;
       expect(width()).toBe(saved);
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.border);
       act(() => {
         handle().props.onStartShouldSetPanResponderCapture(event(900 - saved));
         expect(handle().props.onStartShouldSetPanResponder()).toBe(true);
@@ -3914,7 +3945,7 @@ describe("Tasks board, desktop", () => {
     expect(StyleSheet.flatten(panel.props.style)).not.toHaveProperty("transform");
     expect(StyleSheet.flatten(motion.props.style)).not.toHaveProperty("width");
     const event = (pageX: number) => ({ nativeEvent: { pageX } });
-    expect(handle().props.accessibilityValue.min).toBe(210);
+    expect(handle().props.accessibilityValue.min).toBe(240);
     expect(handle().props.onMoveShouldSetPanResponder({}, { dx: 3, dy: 0 })).toBe(false);
     expect(handle().props.onMoveShouldSetPanResponder({}, { dx: 8, dy: 20 })).toBe(false);
     expect(handle().props.onMoveShouldSetPanResponder({}, { dx: 8, dy: 0 })).toBe(true);
@@ -3925,7 +3956,7 @@ describe("Tasks board, desktop", () => {
     act(() => handle().props.onPanResponderMove(event(0)));
     expect(width()).toBe(480);
     act(() => handle().props.onPanResponderMove(event(800)));
-    expect(width()).toBe(210);
+    expect(width()).toBe(240);
     act(() => handle().props.onPanResponderRelease(event(450)));
     expect(width()).toBe(390);
     expect(readSidebarPreference()).toMatchObject({ width: 380, floatingWidth: 390 });
@@ -3946,6 +3977,17 @@ describe("Tasks board, desktop", () => {
     layOut(900);
     toggleSidebarControl();
     expect(width()).toBe(410);
+    act(() => {
+      handle().props.onStartShouldSetPanResponderCapture(event(500));
+      handle().props.onPanResponderGrant();
+    });
+    act(() => handle().props.onPanResponderRelease(event(800)));
+    expect(width()).toBe(240);
+    expect(readSidebarPreference().floatingWidth).toBe(240);
+    act(() => { renderer!.unmount(); renderer = TestRenderer.create(screen(false)); });
+    layOut(900);
+    toggleSidebarControl();
+    expect(width()).toBe(240);
   });
 
   it("uses the desktop handle for the web floating sidebar", () => {
@@ -3954,7 +3996,7 @@ describe("Tasks board, desktop", () => {
     toggleSidebarControl();
     expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).width).toBe(380);
     expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).right).toBe(12);
-    expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).paddingLeft).toBe(10);
+    expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).paddingLeft).toBe(6);
     expect(hostsById("sidebar-resize")).toHaveLength(1);
     expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
   });
@@ -3986,7 +4028,6 @@ describe("Tasks board, desktop", () => {
       select();
       const panel = () => hostsById("sidebar-floating")[0]!;
       const width = () => StyleSheet.flatten(panel().props.style).width;
-      const grabberOpacity = () => StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style).opacity;
       const laneWidths = () => LANE_ORDER.map((id) => StyleSheet.flatten(hostsById(`lane-surface-${id}`)[0]!.props.style).width);
       const originalWidths = laneWidths();
       expect(width()).toBe(380);
@@ -3996,11 +4037,7 @@ describe("Tasks board, desktop", () => {
       expect(floatingStyle).toEqual(inlineStyle);
       expect(StyleSheet.flatten(hostsById("sidebar-slot")[0]!.props.style)).toMatchObject({ top: 0, bottom: 0 });
       expect(hostsById("sidebar-inline")).toHaveLength(0);
-      act(() => panel().props.onPointerEnter());
-      expect(grabberOpacity()).toBe(0.5);
       act(() => hostsById("sidebar-resize")[0]!.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
-      act(() => panel().props.onPointerLeave());
-      expect(grabberOpacity()).toBe(0.5);
       for (const [pageX, expected] of [[0, 800], [2000, 260], [950, 430]] as const) {
         act(() => listeners.get("pointermove")!({ pageX, clientY: 200 }));
         act(() => { vi.advanceTimersByTime(16); });
@@ -4008,7 +4045,6 @@ describe("Tasks board, desktop", () => {
         expect(laneWidths()).toEqual(originalWidths);
       }
       act(() => listeners.get("pointerup")!({ pageX: 950, clientY: 200 }));
-      expect(grabberOpacity()).toBe(0);
       expect(readSidebarPreference()).toMatchObject({ open: false, width: 430 });
       expect(listeners.has("pointermove")).toBe(false);
       expect(listeners.has("pointerup")).toBe(false);
@@ -4057,6 +4093,32 @@ describe("Tasks board, desktop", () => {
     act(() => hostsById("detail-back")[0]!.props.onPress());
     expect(renderer!.root.findByType(TaskDetailCards).props.card.id).toBe("sample-running");
     expect(hostsById("detail-back")).toHaveLength(0);
+  });
+
+  it("shows a folded historical subtask in the archived parent's details", async () => {
+    const handle = (data as unknown as { __handle: { byId: Map<string, TaskCard>; lanes: Record<string, { cards: TaskCard[] }> } }).__handle;
+    const sample = handle.byId.get("sample-done")!;
+    const parent: TaskCard = { ...sample, id: "history-parent", title: "Historical parent", lane: "archived", status: "archived", archived: "agent", children: [] };
+    const child: TaskCard = { ...sample, id: "history-child", title: "Historical child", lane: "archived", status: "archived", archived: "agent", parent: { id: parent.id, title: parent.title, missing: false, archived: false, detached: true } };
+    const before = handle.lanes.archived!.cards;
+    handle.lanes.archived!.cards = [parent, child];
+    handle.byId.set(parent.id, parent);
+    handle.byId.set(child.id, child);
+    host.settings = { ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, showArchived: true } };
+    try {
+      act(() => { renderer = TestRenderer.create(screen(false, { sub: "1" })); });
+      await act(async () => { await deviceTasksStore().update({ showArchived: true }); });
+      layOut(2400);
+      const shown = cards().find((card) => card.props.card.id === parent.id)!;
+      expect(shown.props.card.children.map((row: { id: string }) => row.id)).toEqual([child.id]);
+      act(() => shown.props.onSelect(shown.props.card));
+      expect(renderer!.root.findByType(TaskDetailCards).props.card.children.map((row: { id: string }) => row.id)).toEqual([child.id]);
+      expect(handle.byId.get(parent.id)?.children).toEqual([]);
+    } finally {
+      handle.lanes.archived!.cards = before;
+      handle.byId.delete(parent.id);
+      handle.byId.delete(child.id);
+    }
   });
 
   it("hands the cards Unarchive when the host has the CLI", async () => {
@@ -4667,7 +4729,7 @@ describe("Tasks board, sorting", () => {
     expect(menuOption(strings.emptyGroups.row)).toBeDefined();
     expect(menuOption("Claude")).toBeDefined();
     const rowStyle = StyleSheet.flatten(menuOption("Claude").props.style);
-    expect(rowStyle).toMatchObject({ paddingHorizontal: 8, marginHorizontal: 10, gap: 8 });
+    expect(rowStyle).toMatchObject({ paddingHorizontal: 8, marginHorizontal: 4, gap: 10 });
     for (const [tip, width] of [[strings.tips.project, 280], [strings.tips.workspace, 260], [strings.tips.labels, 200]] as const) {
       toggle(tip);
       expect(StyleSheet.flatten(hostsById("menu-panel")[0]!.props.style).width).toBe(Math.min(Math.round(width * base / 14), 390 - 16));
@@ -7526,6 +7588,9 @@ describe("Tasks board, phone", () => {
     const scroll = sheet.find((node) => (node.type as unknown) === "ScrollView" && node.props.testID === "filter-sheet-scroll");
     const footer = sheet.find((node) => (node.type as unknown) === "View" && node.props.testID === "filter-sheet-footer");
     expect(scroll.findAll((node) => node === footer)).toHaveLength(0);
+    // The footer and sections start on the sheet's 16 content line.
+    expect(StyleSheet.flatten(footer.props.style).paddingHorizontal).toBe(16);
+    expect(StyleSheet.flatten(hostsById("filter-sheet-workspace-header")[0]!.props.style).paddingHorizontal).toBe(16);
     expect(textOf(footer)).toMatch(/^ResetShow \d+ tasks?$/);
     const fields = sheet.find((node) => (node.type as unknown) === "View" && node.props.testID === "sort-fields");
     act(() => fields.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 512 } } }));
@@ -7783,6 +7848,15 @@ describe("Tasks board, phone", () => {
     expect(openAgent).not.toHaveBeenCalled();
   });
 
+  it("closes the phone details sheet when its content leaves for translation settings", () => {
+    act(() => { renderer = TestRenderer.create(screen(true)); });
+    act(() => cards()[0]!.props.onSelect(cards()[0]!.props.card));
+    const sheet = renderer!.root.find((node) => typeof node.type === "function" && node.type.name === "DetailsSheetContent");
+    expect(renderer!.root.findAll((node) => (node.type as unknown) === "Modal")).toHaveLength(1);
+    act(() => sheet.props.onCloseSheet());
+    expect(renderer!.root.findAll((node) => (node.type as unknown) === "Modal")).toHaveLength(0);
+  });
+
   it.each([false, true])("keeps the Android detail actions available with footer support %s", async (supported) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "android";
     (Modal as typeof Modal & { supportsFooter?: boolean }).supportsFooter = supported;
@@ -7830,8 +7904,13 @@ describe("Tasks board, phone", () => {
     const scroll = hostsById("detail-tab-short-scroll")[0]!;
     const bar = hostsById("detail-action-bar")[0]!;
     expect(StyleSheet.flatten(bar.props.style).paddingBottom).toBe(os === "android" ? 4 : 0);
-    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(os === "web" ? 0 : -12);
-    expect(scroll.props.contentContainerStyle).toEqual(os === "web" ? undefined : { paddingRight: 12 });
+    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(os === "web" ? 0 : -8);
+    expect(scroll.props.contentContainerStyle).toEqual(os === "web" ? undefined : { paddingRight: 8 });
+    // The cards reach 8 from the sheet's sides; the bar's buttons stand on the 16 content line.
+    expect(StyleSheet.flatten(bar.props.style).paddingHorizontal).toBe(16);
+    // The card pads its text 8, onto the same line: the header, the section rows and the tabs.
+    expect(StyleSheet.flatten(hostsById("detail-header")[0]!.props.style)).toMatchObject({ paddingLeft: 8 });
+    expect(StyleSheet.flatten(hostsById("detail-tabs")[0]!.props.style).paddingHorizontal).toBe(8);
     expect(scroll.findAll((node) => node === bar)).toHaveLength(0);
     expect(hostsById("detail-tab-messages")[0]!.props.accessibilityState.selected).toBe(true);
     expect(hostsById("detail-prompt")).toHaveLength(1);

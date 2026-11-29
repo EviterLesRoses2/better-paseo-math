@@ -1,29 +1,42 @@
 import { registerSidechatServer } from "./server/sidechat/register";
-import { open, stat, type FileHandle } from "node:fs/promises";
+import { open, realpath, stat, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { updateCheckRpc } from "./shared/update-check";
 import { agentUpdatesRpc } from "./shared/agent-updates";
 import { createAgentUpdateCheck } from "./server/agent-updates";
+import { providerFamilyRpc } from "./shared/provider-family-rpc";
+import { providerIsCodex } from "./server/provider-family";
 import { openTerminalRpc } from "./shared/open-terminal";
 import { PREFERENCES_SETTINGS, type FileOpenApp } from "./shared/preferences-settings";
-import { installedEditorsRpc, revealPathRpc, type FileOpenErrorKind } from "./shared/file-rpc";
+import { homeDirectoryRpc, installedEditorsRpc, MISSING_PREFIX, revealPathRpc, type FileOpenErrorKind } from "./shared/file-rpc";
 import { embeddedFontsRpc } from "./shared/font-rpc";
 import { type HighlightLine, type HighlightToken, highlightRpc } from "./shared/highlight-rpc";
 import { imageRpc } from "./shared/image-rpc";
+import { fileStatRpc } from "./shared/file-stat-rpc";
+import { textFileRpc } from "./shared/text-file-rpc";
+import { previewTextFile } from "./server/text-file";
+import { faviconRpc } from "./shared/favicon-rpc";
+import { createFaviconLookup } from "./server/favicon";
+import { linkTitleRpc } from "./shared/link-title-rpc";
+import { createLinkTitleLookup } from "./server/link-title";
 import { markBitmapsRpc } from "./shared/mark-rpc";
 import { isNetworkOrDevicePath } from "./shared/network-path";
 import { perfDumpRpc } from "./shared/perf-rpc";
 import { renderMath, type RenderOutput } from "./shared/math-rpc";
 import type { createMathRenderer } from "./server/math/render";
 import { EMBEDDED_FONTS } from "./server/font-data";
+import { buildEngine, type HighlightEngine, type Highlighter } from "./server/highlight-dependencies";
 import { MARK_BITMAPS } from "./server/mark-bitmaps";
 import { writePerfDump } from "./server/perf-dump";
 import { registerConversationActions } from "./server/conversation-actions";
 import { registerTasksServer } from "./server/tasks/register";
+import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
 import { launches } from "./server/open-path";
+import { findBesideCwd } from "./server/beside-path";
 import { EditorUnavailableError, installedEditors } from "./server/editor-target";
 import { LaunchUnconfirmedError, openInEditor, openWithShell } from "./server/open-process";
 
@@ -117,26 +130,49 @@ function stripSelector(path: string): string {
 
 type ResolvedSelector = { path: string } | { error: "No path" | "Not a local path" };
 
+function expandHome(path: string): string {
+  if (path === "~") return homedir();
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
 /**
  * `stripSelector`, unless the whole string names a file: a path with a space,
  * `#` or `:` in it (`My Shots/a.png`) is a real name, not a path plus selector.
+ * The result is absolute. A path under `cwd` that is not there is looked for
+ * beside it (`findBesideCwd`), as written first and then without a selector.
  *
  * Network and device paths are refused before the first filesystem call; that
  * ordering is the fix for issue #25, so do not move the guard below `stat`.
  */
 async function resolveSelector(path: string, cwd: string): Promise<ResolvedSelector> {
-  const whole = path.trim();
+  const trimmed = path.trim();
+  const whole = expandHome(trimmed);
   if (!whole) return { error: "No path" };
   if (isNetworkOrDevicePath(whole)) return { error: "Not a local path" };
-  try {
-    await stat(isAbsolute(whole) ? whole : resolve(cwd, whole));
-    return { path: whole };
-  } catch {
-    // Not a file as written; fall back to cutting the selector.
-  }
-  const stripped = stripSelector(path);
+  const wholeTarget = isAbsolute(whole) ? whole : resolve(cwd, whole);
+  if (await exists(wholeTarget)) return { path: wholeTarget };
+  const stripped = expandHome(stripSelector(trimmed));
   if (!stripped) return { error: "No path" };
-  return isNetworkOrDevicePath(stripped) ? { error: "Not a local path" } : { path: stripped };
+  if (isNetworkOrDevicePath(stripped)) return { error: "Not a local path" };
+  const strippedTarget = isAbsolute(stripped) ? stripped : resolve(cwd, stripped);
+  if (strippedTarget !== wholeTarget && await exists(strippedTarget)) return { path: strippedTarget };
+  const beside = await findBesideCwd(wholeTarget, cwd, homedir())
+    ?? (strippedTarget !== wholeTarget ? await findBesideCwd(strippedTarget, cwd, homedir()) : null);
+  return { path: beside ?? strippedTarget };
+}
+
+function exists(target: string): Promise<boolean> {
+  return stat(target).then(() => true, () => false);
+}
+
+function isMissing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** `file.reveal` for a path that is not on the daemon host. */
+function missingPath(target: string) {
+  return { revealed: null, error: `${MISSING_PREFIX}${target}`, errorKind: "missing" as const };
 }
 
 /** A failed `file.reveal` reply; the kind and app let the client localize it. */
@@ -232,9 +268,6 @@ const EXTENSIONS: Record<string, string> = {
   psm1: "powershell",
 };
 
-type ShikiCore = typeof import("@shikijs/core");
-type Highlighter = Awaited<ReturnType<ShikiCore["createHighlighterCore"]>>;
-
 /** The part of a shiki token this plugin reads. */
 interface ShikiToken {
   content: string;
@@ -242,66 +275,7 @@ interface ShikiToken {
   fontStyle?: number;
 }
 
-interface HighlightEngine {
-  highlighter: Highlighter;
-  /** Every grammar name and alias the highlighter answers to. */
-  loaded: Set<string>;
-}
-
 let enginePromise: Promise<HighlightEngine> | null = null;
-
-/**
- * Loads the grammars, the themes and the regex engine on the first request.
- *
- * The imports stay inside this function on purpose. Together they are several
- * megabytes of grammar data, and the daemon loads this plugin on every start,
- * so evaluating them up front would cost every session that never shows code.
- * esbuild keeps a dynamic import in the same bundle, it only defers running it.
- *
- * The JavaScript regex engine is deliberate too: the Oniguruma engine needs a
- * WASM file at runtime, and a bundled plugin has no asset to load it from.
- * `forgiving` makes a pattern JavaScript cannot express skip its own rule
- * instead of failing the whole grammar.
- */
-async function buildEngine(): Promise<HighlightEngine> {
-  const [core, regex] = await Promise.all([
-    import("@shikijs/core"),
-    import("@shikijs/engine-javascript"),
-  ]);
-  const themes = await Promise.all([
-    import("@shikijs/themes/github-dark-default"),
-    import("@shikijs/themes/github-light-default"),
-  ]);
-  // Every subpath below is also the grammar id, except `dockerfile`, whose
-  // grammar registers as `docker`.
-  const langs = await Promise.all([
-    import("@shikijs/langs/typescript"),
-    import("@shikijs/langs/tsx"),
-    import("@shikijs/langs/javascript"),
-    import("@shikijs/langs/jsx"),
-    import("@shikijs/langs/json"),
-    import("@shikijs/langs/shellscript"),
-    import("@shikijs/langs/python"),
-    import("@shikijs/langs/diff"),
-    import("@shikijs/langs/yaml"),
-    import("@shikijs/langs/markdown"),
-    import("@shikijs/langs/rust"),
-    import("@shikijs/langs/go"),
-    import("@shikijs/langs/html"),
-    import("@shikijs/langs/css"),
-    import("@shikijs/langs/sql"),
-    import("@shikijs/langs/toml"),
-    import("@shikijs/langs/dockerfile"),
-    import("@shikijs/langs/powershell"),
-  ]);
-
-  const highlighter = await core.createHighlighterCore({
-    themes,
-    langs,
-    engine: regex.createJavaScriptRegexEngine({ forgiving: true }),
-  });
-  return { highlighter, loaded: new Set(highlighter.getLoadedLanguages()) };
-}
 
 function getEngine(): Promise<HighlightEngine> {
   enginePromise ??= buildEngine().catch((error: unknown) => {
@@ -437,6 +411,22 @@ function fnv1a(str: string): string {
   return (hash >>> 0).toString(16);
 }
 
+/**
+ * Shiki's limit for one line, in milliseconds. A line that runs past it stops
+ * early and its rest keeps the last colour; Shiki reports nothing. The limit
+ * stays: it bounds a grammar's regex backtracking on hostile input. But the
+ * JavaScript engine compiles each rule's pattern on first use, so the first
+ * block a fresh daemon highlights can run past it on a busy machine.
+ */
+const TOKENIZE_TIME_LIMIT_MS = 500;
+
+/** Tokenises once; `complete` is false when the whole call took long enough for a line to have stopped early. */
+function tokenizeOnce(highlighter: Highlighter, code: string, lang: string, theme: string): { lines: HighlightLine[]; complete: boolean } {
+  const started = performance.now();
+  const { tokens } = highlighter.codeToTokens(code, { lang, theme, tokenizeTimeLimit: TOKENIZE_TIME_LIMIT_MS });
+  return { lines: toLines(tokens), complete: performance.now() - started <= TOKENIZE_TIME_LIMIT_MS };
+}
+
 function tokenize(
   highlighter: Highlighter,
   code: string,
@@ -460,9 +450,13 @@ function tokenize(
   if (cached !== undefined) return cached;
 
   try {
-    const lines = toLines(highlighter.codeToTokens(code, { lang, theme }).tokens);
-    cachePut(key, lines);
-    return lines;
+    // A result that may have stopped early runs again, now with the patterns
+    // compiled, and is cached only once a run finishes inside the limit:
+    // otherwise a cold start's partial colours would stay for the daemon's life.
+    let result = tokenizeOnce(highlighter, code, lang, theme);
+    if (!result.complete) result = tokenizeOnce(highlighter, code, lang, theme);
+    if (result.complete) cachePut(key, result.lines);
+    return result.lines;
   } catch {
     return plainLines(code);
   }
@@ -486,6 +480,7 @@ export default function contribute(server: PluginServerContext) {
   const preferences = server.registerSettings(PREFERENCES_SETTINGS);
   // Updates follow the installed source through Paseo.
   server.handle(updateCheckRpc, () => ({ state: "unsupported" } as const));
+  server.handle(providerFamilyRpc, async ({ provider }, { paseo }) => ({ codex: await providerIsCodex(provider, paseo) }));
   const checkAgents = createAgentUpdateCheck();
   server.handle(agentUpdatesRpc, async ({ action }, { paseo }) => {
     const settings = await preferences.read();
@@ -495,9 +490,12 @@ export default function contribute(server: PluginServerContext) {
   // The Tasks board's settings and its stop RPCs.
   registerTasksServer(server);
   registerConversationActions(server);
+  // Timeline translation RPCs and settings.
+  registerTimelineTranslation(server);
   // Each turn's token usage, kept on disk for the turn details.
   registerTurnUsageServer(server);
 
+  server.handle(homeDirectoryRpc, () => ({ home: homedir() }));
   server.handle(installedEditorsRpc, async () => ({ apps: await installedEditors() }));
   server.handle(revealPathRpc, async (input) => {
     const resolved = await resolveSelector(input.path, input.cwd);
@@ -506,14 +504,17 @@ export default function contribute(server: PluginServerContext) {
 
     const target = isAbsolute(requested) ? requested : resolve(input.cwd, requested);
     let entry: Stats;
+    let realTarget: string;
     try {
       entry = await stat(target);
+      // `stat` follows links, so the link's own name says nothing about what opening it runs.
+      realTarget = await realpath(target);
     } catch (error) {
-      return revealFailure(error);
+      return isMissing(error) ? missingPath(target) : revealFailure(error);
     }
     // Folders and anything that would run keep the platform's reveal, whatever the setting.
     let app: FileOpenApp = "system";
-    if (!entry.isDirectory() && !launches(target, entry)) {
+    if (!entry.isDirectory() && !launches(target, entry) && !launches(realTarget, entry)) {
       try {
         const settings = await preferences.read();
         if (settings.status !== "ready") throw new Error("File open settings are unavailable");
@@ -526,11 +527,43 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     try {
-      await (app === "system" ? openWithShell(target, entry) : openInEditor(app, target));
+      await (app === "system" ? openWithShell(target, entry, realTarget) : openInEditor(app, target));
       return { revealed: target, error: null };
     } catch (error) {
+      if (app === "system" && error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT" && (error as NodeJS.ErrnoException).path === "xdg-open") {
+        return { ...revealFailure(error, "launch_failed", app), errorCode: "system_opener_unavailable" as const };
+      }
       const kind = error instanceof EditorUnavailableError ? "editor_unavailable" : error instanceof LaunchUnconfirmedError ? "launch_unconfirmed" : "launch_failed";
       return revealFailure(error, kind, app);
+    }
+  });
+
+  const lookupFavicon = createFaviconLookup();
+  server.handle(faviconRpc, async ({ host }) => lookupFavicon(host));
+  const lookupTitle = createLinkTitleLookup();
+  server.handle(linkTitleRpc, async ({ url }) => lookupTitle(url));
+
+  server.handle(textFileRpc, async (input) => {
+    const resolved = await resolveSelector(input.path, input.cwd);
+    if ("error" in resolved) {
+      return { path: null, text: null, bytes: null, error: resolved.error, errorKind: resolved.error === "No path" ? "no_path" as const : "not_local" as const };
+    }
+    const target = isAbsolute(resolved.path) ? resolved.path : resolve(input.cwd, resolved.path);
+    const result = await previewTextFile(target);
+    return "text" in result
+      ? { path: target, text: result.text, bytes: result.bytes, error: null }
+      : { path: target, text: null, bytes: result.bytes ?? null, error: result.error, errorKind: result.errorKind };
+  });
+
+  server.handle(fileStatRpc, async (input) => {
+    const resolved = await resolveSelector(input.path, input.cwd);
+    if ("error" in resolved) return { exists: true, isFile: false, bytes: null, error: resolved.error };
+    try {
+      const entry = await stat(resolved.path);
+      return { exists: true, isFile: entry.isFile(), bytes: entry.isFile() ? entry.size : null, error: null };
+    } catch (error) {
+      if (isMissing(error)) return { exists: false, isFile: false, bytes: null, error: null };
+      return { exists: true, isFile: false, bytes: null, error: error instanceof Error ? error.message : String(error) };
     }
   });
 
@@ -549,6 +582,8 @@ export default function contribute(server: PluginServerContext) {
     try {
       const entry = await stat(target);
       if (!entry.isFile()) return { ...empty, error: "Not a file" };
+      const version = `${entry.size}:${entry.mtimeMs}`;
+      if (input.known === version) return { ...empty, error: null, version, unchanged: true };
 
       handle = await open(target, "r");
       const headerBuffer = Buffer.alloc(Math.min(4096, entry.size));
@@ -574,6 +609,7 @@ export default function contribute(server: PluginServerContext) {
         height: size?.height ?? null,
         bytes: bytes.length,
         error: null,
+        version,
       };
     } catch (error) {
       return { ...empty, error: error instanceof Error ? error.message : String(error) };

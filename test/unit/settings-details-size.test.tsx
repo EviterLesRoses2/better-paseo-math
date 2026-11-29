@@ -6,7 +6,14 @@ import "./helpers/quiet-renderer";
 vi.mock("react-native", () => import("./helpers/rn-mock"));
 vi.mock("@getpaseo/plugin/client", async (original) => {
   const rpc = async () => ({ state: "idle", entries: [], error: null });
-  return { ...await original<object>(), useRpc: () => rpc };
+  // Every plugin surface renders under its installation's Paseo client.
+  const paseo = {};
+  return {
+    ...await original<object>(),
+    usePaseo: () => paseo,
+    useRpc: () => rpc,
+    useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => true, reset: async () => true }),
+  };
 });
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const rn = await import("./helpers/rn-mock");
@@ -120,7 +127,7 @@ describe("independent details size in settings", () => {
     expect(getEnhancerPreferences().detailsFontSize).toBe(18);
     act(() => updateEnhancerPreferences({ detailsFontSize: 26 }));
     expect(control(t.detailsSizeLarger).props.disabled).toBe(true);
-    act(() => updateEnhancerPreferences({ detailsFontSize: 12 }));
+    act(() => updateEnhancerPreferences({ detailsFontSize: 9 }));
     expect(control(t.detailsSizeSmaller).props.disabled).toBe(true);
     press(t.detailsSizeReset);
     expect(getEnhancerPreferences().detailsFontSize).toBe(14);

@@ -50,9 +50,9 @@ const en = {
     "Done. Paths in tool rows are now **relative to the workspace**, and copying one still gives the absolute path.\n\n- Fixed the missing `trim()` in `formatPath`\n- Added a test for a path outside the worktree\n\n| Check | Before | After |\n| --- | ---: | ---: |\n| Type check | 1 error | 0 |\n| Path tests | 30 / 31 | 31 / 31 |\n\n```ts\nformatPath(raw, { mode: \"relative\", roots })\n```\n\nThe options are listed under [Settings](https://github.com/RoundRedDot/better-paseo#settings).",
 
   sectionGeneral: "General",
-  chatEnabledTitle: "Enable Better Paseo chat",
+  chatEnabledTitle: "Enhance conversation timeline",
   chatEnabledDescription:
-    "Draws the chat with this plugin: tool calls, reasoning, checklists, notices, compaction rows, prompts and replies. Off leaves the whole chat to Paseo and other plugins. The Tasks board works either way.",
+    "Enhances the conversation timeline, including tool calls, reasoning, checklists, notices, compaction rows, prompts and replies. When off, Paseo and other plugins render the conversation. The Tasks board works either way.",
   languageTitle: "Language",
   languageDescription:
     "For this page, the toolbar tooltips, the Tasks board and Sidechat. Follow Paseo uses the language set in Paseo, or the device's when Paseo follows the system.",
@@ -120,7 +120,7 @@ const en = {
   timelineStandard: "Standard",
   timelineDetailed: "Detailed",
   timelineSimpleDescription: "Conversation and results",
-  timelineStandardDescription: "Changes and failed steps",
+  timelineStandardDescription: "Summarize changes, show failures",
   timelineDetailedDescription: "Every step",
   timelineDefault: "Default",
   toolsSimpleNote: "These options apply in Standard and Detailed. Questions and plans still use the block text size.",
@@ -168,6 +168,12 @@ const en = {
   markdownDescription:
     "Headings, lists and highlighted code blocks drawn by the plugin. Completed Mermaid blocks use Paseo's diagram renderer. Turn this off for host images or Paseo's file-path links.",
   markdownTips: [{ label: "Supported", text: "Headings, lists and highlighted code blocks drawn by the plugin; completed Mermaid blocks use Paseo’s diagram renderer." }, { label: "Limitations", text: "Turn this off for host images or Paseo’s file-path links." }],
+  googleFaviconsTitle: "Site icons from Google",
+  googleFaviconsDescription:
+    "When a link's site has no favicon of its own, ask Google's favicon service for it. Sends those links' domains to Google. A name that resolves to an intranet address is never sent, and none is sent behind a fake-IP proxy (names resolving into 198.18.0.0/15), where that cannot be told.",
+  linkTitlesTitle: "Page titles in link cards",
+  linkTitlesDescription:
+    "When the pointer rests on a link, the card shows the page's title. The daemon reads the page to get it; intranet names and addresses are never read.",
   markdownStyleTitle: "Markdown style",
   markdownStyleDescription:
     "Document is airy, for long answers. Compact is tighter, for short ones. Terminal sets the text in the code font.",
@@ -176,7 +182,7 @@ const en = {
   markdownTerminal: "Terminal",
   selectionTitle: "Selection toolbar",
   selectionDescription:
-    "Selecting text in a card shows Copy and Add to chat. Add to chat quotes the selection in the composer, or fences it when it came from code.",
+    "Selecting text in a card shows Copy and Add to chat. Add to chat inserts the selection into the composer and starts a new line. Code selections are inserted as code blocks.",
 
   sectionPreview: "Hover previews",
   hoverPreviewTitle: "Hover previews",
@@ -234,6 +240,7 @@ const en = {
   agentReferenceLabel: "Reference version",
   agentReferencePackage: (name: string) => `Reference source: npm ${name} latest tag`,
   agentLatestSource: "Latest source: official npm package latest tag",
+  agentAntigravitySource: "Latest source: official Antigravity CLI manifest",
   agentLatestPackage: (name: string) => `Latest source: npm ${name} latest tag`,
   agentOriginalInstaller: "An update command cannot be verified for this installation. Use its original installer.",
   agentSnapshotFailed: "Could not read agents on this host. Retry.",
@@ -278,7 +285,10 @@ const en = {
   releaseNotesMissing: "No release notes are available for this directory version yet.",
   releaseNotesUnavailable: "Could not load the release notes. Try again.",
   resetDefaults: "Reset all settings",
-  resetConfirm: "Press again to reset",
+  resetAction: "Reset",
+  resetConfirm: "Confirm",
+  resetCancel: "Cancel",
+  resetConfirmDescription: "Confirm to restore chat presentation defaults for every client of this host.",
   resetDescription: "Resets chat presentation options for every client of this host. Tasks board settings are separate.",
 };
 
@@ -326,8 +336,8 @@ const zh: SettingsStrings = {
     "改好了。工具行里的路径现在**相对于工作区**显示，复制时仍然是绝对路径。\n\n- 补上了 `formatPath` 里漏掉的 `trim()`\n- 为 worktree 之外的路径补了测试\n\n| 检查 | 修改前 | 修改后 |\n| --- | ---: | ---: |\n| 类型检查 | 1 个错误 | 0 |\n| 路径测试 | 30 / 31 | 31 / 31 |\n\n```ts\nformatPath(raw, { mode: \"relative\", roots })\n```\n\n各项选项的说明见 [设置文档](https://github.com/RoundRedDot/better-paseo/blob/main/README-zh.md#设置)。",
 
   sectionGeneral: "通用",
-  chatEnabledTitle: "启用 Better Paseo 聊天",
-  chatEnabledDescription: "使用本插件绘制聊天：工具调用、思考、待办清单、提示、上下文压缩行、提问和回复。关闭后整个聊天交给 Paseo 和其他插件。无论开关状态如何，Tasks 看板都能正常工作。",
+  chatEnabledTitle: "优化对话时间线",
+  chatEnabledDescription: "优化对话时间线的显示，包括工具调用、思考、待办清单、提示、上下文压缩行、提问和回复。关闭后由 Paseo 和其他插件显示对话。无论开关状态如何，Tasks 看板都能正常工作。",
   languageTitle: "语言",
   languageDescription: "本页、工具栏提示、任务看板和侧边对话使用的语言。“跟随 Paseo”使用 Paseo 里设置的语言；Paseo 跟随系统时按设备语言判断。",
   languageTips: [{ label: "使用范围", text: "本页、工具栏提示、任务看板和侧边对话使用的语言。" }, { label: "跟随 Paseo", text: "使用 Paseo 里设置的语言；Paseo 跟随系统时按设备语言判断。" }],
@@ -392,7 +402,7 @@ const zh: SettingsStrings = {
   timelineStandard: "标准",
   timelineDetailed: "详细",
   timelineSimpleDescription: "只看对话和结果",
-  timelineStandardDescription: "加上改动和失败步骤",
+  timelineStandardDescription: "汇总改动，列出失败",
   timelineDetailedDescription: "显示每一步",
   timelineDefault: "默认",
   toolsSimpleNote: "这些设置在标准和详细模式下生效；提问和计划仍使用块字号。",
@@ -434,13 +444,17 @@ const zh: SettingsStrings = {
   liveUiDescription: "包含 ui 或 app 代码块的回复会交给 genui 等渲染器。未安装这类插件时，Paseo 会显示普通 Markdown，且没有插件的回复信息栏。",
   markdownDescription: "由插件绘制标题、列表和语法高亮代码块；完整的 Mermaid 代码块由 Paseo 绘图。需要宿主图片或 Paseo 的文件路径链接时请关闭。",
   markdownTips: [{ label: "支持内容", text: "由插件绘制标题、列表和语法高亮代码块；完整的 Mermaid 代码块由 Paseo 绘图。" }, { label: "使用限制", text: "需要宿主图片或 Paseo 的文件路径链接时请关闭。" }],
+  googleFaviconsTitle: "用 Google 补全网站图标",
+  googleFaviconsDescription: "链接所在网站取不到自己的图标时，改向 Google 图标服务查询。会把这些链接的域名发给 Google。解析到内网地址的域名不会发送；使用 fake-IP 代理（域名解析到 198.18.0.0/15）时无法判断是否内网，也不会发送。",
+  linkTitlesTitle: "链接卡片显示网页标题",
+  linkTitlesDescription: "鼠标停在链接上时，卡片里显示网页标题。标题由 daemon 读取该网页获得；内网域名和地址不会读取。",
   markdownStyleTitle: "Markdown 样式",
   markdownStyleDescription: "“文档”排版舒展，适合长回答；“紧凑”间距更小，适合短回复；“终端”正文使用代码字体。",
   markdownDocument: "文档",
   markdownCompact: "紧凑",
   markdownTerminal: "终端",
   selectionTitle: "选中文字工具栏",
-  selectionDescription: "在卡片里选中文字后显示“复制”和“添加到对话”。添加到对话会把选中内容作为引用放进输入框，选自代码时放成代码块。",
+  selectionDescription: "在卡片里选中文字后显示“复制”和“添加到对话”。添加到对话会把选中内容放进输入框并自动换行，选自代码时放成代码块。",
 
   sectionPreview: "悬停预览",
   hoverPreviewTitle: "悬停预览",
@@ -495,6 +509,7 @@ const zh: SettingsStrings = {
   agentReferenceLabel: "参考版本",
   agentReferencePackage: (name: string) => `参考版本来源：npm ${name} 的 latest 标签`,
   agentLatestSource: "最新版本来源：npm 官方包的 latest 标签",
+  agentAntigravitySource: "最新版本来源：Antigravity CLI 官方版本清单",
   agentLatestPackage: (name: string) => `最新版本来源：npm ${name} 的 latest 标签`,
   agentOriginalInstaller: "无法可靠确定此安装的更新命令，请使用原安装方式更新。",
   agentSnapshotFailed: "无法读取当前主机的 Agent 信息，请重试。",
@@ -539,7 +554,10 @@ const zh: SettingsStrings = {
   releaseNotesMissing: "该市场版本暂无更新说明。",
   releaseNotesUnavailable: "无法读取更新说明，请重试。",
   resetDefaults: "恢复全部默认设置",
-  resetConfirm: "再点一次确认恢复",
+  resetAction: "重置",
+  resetConfirm: "确认",
+  resetCancel: "取消",
+  resetConfirmDescription: "再点一次「确认」，恢复这台主机上所有客户端的聊天展示默认设置。",
   resetDescription: "把聊天展示选项恢复为默认值，这台主机的所有客户端都会生效。任务看板设置单独恢复。",
 };
 

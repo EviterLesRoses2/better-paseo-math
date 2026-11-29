@@ -3,6 +3,7 @@ dist/
 # Generated at install by scripts/build-client.mjs; a copy here would shadow index.client.tsx.
 /index.client.ts
 /server/math/generated/
+/THIRD-PARTY-NOTICES.txt
 *.tsbuildinfo
 .showcase/showcase.js
 .showcase/tools/collect.cjs
@@ -38,5 +39,5 @@ docs/video-*.md
 # Local repository instructions.
 /AGENTS.md
 /CLAUDE.md
-
+/artifacts
 .DS_Store

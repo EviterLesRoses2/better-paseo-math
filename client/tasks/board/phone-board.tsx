@@ -1,3 +1,6 @@
+import { SHEET_EDGE, SHEET_SURFACE_INSET, sheetIconRowInset } from "../../ui/tokens/sheet";
+import { PreferenceSyncSlot } from "../../state/preference-sync-slot";
+import { TranslationSettingsParentCloseContext } from "../../translation/navigation";
 import { UPDATE_INDICATOR_COLOR } from "../../ui/update-indicator";
 import { HoverControl } from "../hover-control";
 import React, { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
@@ -341,6 +344,7 @@ export function PhoneBoard(props: {
   const detailsList = detailsCard ? board.lanes[detailsCard.lane]?.cards ?? [] : [];
   const detailsIndex = detailsCard ? detailsList.findIndex((item) => item.id === detailsCard.id) : -1;
   const showDetails = useCallback((id: string) => setSheet({ kind: "details", selection: selectionReducer(NO_SELECTION, { type: "click", id }), scrollBack: [] }), []);
+  const closeDetailsSheet = useCallback(() => setSheet(null), []);
   const navigateDetails = useCallback((action: DetailNavigation) => setSheet((current) => {
     if (current?.kind !== "details") return current;
     const selection = selectionReducer(current.selection, action);
@@ -634,6 +638,7 @@ export function PhoneBoard(props: {
           backTitle={backId ? backCard?.title ?? cardStrings(board.language).parentUnknown : undefined}
           navigate={navigateDetails}
           onOpen={openFromDetails}
+          onCloseSheet={closeDetailsSheet}
         />
       </Modal>
     </View>
@@ -660,6 +665,7 @@ interface DetailsSheetBodyProps {
   backTitle?: string;
   navigate(action: DetailNavigation): void;
   onOpen?(agentId: string): void;
+  onCloseSheet(): void;
   edge: ReturnType<typeof createDetailChrome>;
   inlineFooter: boolean;
 }
@@ -695,7 +701,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
   const { card, board, theme, index } = props;
   const colors = theme.colors;
   useParentTitle(board, card);
-  const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext } = useDetailReads(board, card);
+  const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo } = useDetailReads(board, card);
   const step = (delta: number) => {
     const next = delta < 0 ? props.previousId : props.nextId;
     if (next) props.onShow(next);
@@ -707,8 +713,9 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
   const noteEdge = useCallback((under: boolean) => props.edge.set({ headerUnderBar: under }), [props.edge]);
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
+      <PreferenceSyncSlot />
       {index >= 0 && props.count > 1 ? (
-        <View style={{ minHeight: 40, paddingHorizontal: 12, flexDirection: "row", alignItems: "center" }} testID="sheet-stepper">
+        <View style={{ minHeight: 40, paddingHorizontal: sheetIconRowInset(SHEET_STEP), flexDirection: "row", alignItems: "center" }} testID="sheet-stepper">
           <SheetStep icon="ChevronLeft" label={board.strings.sidebar.previous} disabled={index <= 0} onPress={() => step(-1)} theme={theme} />
           <Text style={{ flex: 1, textAlign: "center", fontSize: F.sm, color: colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
             {`${board.strings.lanes[card.lane]} · ${index + 1} / ${props.count}`}
@@ -717,9 +724,11 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
         </View>
       ) : null}
       {/* Keyed by the card: a jump to the parent or a step starts on its messages. */}
-      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 12 }}>
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: SHEET_SURFACE_INSET, paddingTop: 4, paddingBottom: 12 }}>
+        <TranslationSettingsParentCloseContext.Provider value={props.onCloseSheet}>
         <TaskDetailCards
           key={card.id}
+          translationAgentId={card.subagent ? card.parent?.id : card.id}
           searchQuery={board.params.query}
           card={card}
           theme={theme}
@@ -734,6 +743,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           back={props.backTitle ? { title: props.backTitle, onPress: () => props.navigate({ type: "back" }) } : null}
           scrollHeader
           indicatorOutside
+          sheetEdge
           actions={false}
           questionActionsInHeader
           clock={board.clock}
@@ -745,6 +755,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           onPermission={onPermission}
           onJumpWithScroll={(id, offsets) => props.navigate({ type: "jump", id, offsets })}
           titleUpdates={board.callbacks.titleUpdates}
+          todo={todo}
           firstPrompt={firstPrompt}
           humanMessage={humanMessage}
           lastMessage={lastMessage}
@@ -756,6 +767,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           markUnread={board.unread ?? null}
           onScrollEdge={noteEdge}
         />
+        </TranslationSettingsParentCloseContext.Provider>
       </View>
       {props.inlineFooter && !requestInSection(card, board.buttonsFor(card)) ? <DetailsSheetFooter card={card} board={board} theme={theme} onOpen={props.onOpen} edge={props.edge} /> : null}
     </View>
@@ -770,6 +782,7 @@ function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" 
   return <EdgeActionBar
         chrome={props.edge}
         scrollHeader
+        horizontalInset={SHEET_EDGE}
         flushBottom={Platform.OS === "ios"}
         card={card}
         theme={theme}
@@ -786,6 +799,9 @@ function DetailsSheetFooter(props: Pick<DetailsSheetBodyProps, "card" | "board" 
       />;
 }
 
+/** The stepper's ‹ ›: 44 × 40 targets around a 20 icon, the icons on the sheet's content line. */
+const SHEET_STEP = { button: 44, height: 40, icon: 20 } as const;
+
 function SheetStep(props: { icon: string; label: string; disabled: boolean; onPress(): void; theme: PluginTheme }) {
   return (
     <HoverControl base={props.theme.colors.surface0} foreground={props.theme.colors.foreground}
@@ -795,9 +811,9 @@ function SheetStep(props: { icon: string; label: string; disabled: boolean; onPr
       disabled={props.disabled}
       onPress={props.onPress}
       hitSlop={4}
-      style={{ width: 44, height: 40, alignItems: "center", justifyContent: "center", opacity: props.disabled ? 0.35 : 1 }}
+      style={{ width: SHEET_STEP.button, height: SHEET_STEP.height, alignItems: "center", justifyContent: "center", opacity: props.disabled ? 0.35 : 1 }}
     >
-      <Icon name={props.icon} size={20} color={props.theme.colors.foreground} />
+      <Icon name={props.icon} size={SHEET_STEP.icon} color={props.theme.colors.foreground} />
     </HoverControl>
   );
 }
@@ -1031,7 +1047,7 @@ const PhoneLane = memo(function PhoneLane(props: {
     return (
       <View style={{ padding: 12, gap: 12 }}>
         {[0, 1, 2].map((index) => (
-          <SkeletonCard key={index} index={index} theme={theme} opacity={props.breathing} />
+          <SkeletonCard key={index} index={index} theme={theme} opacity={props.breathing} compact />
         ))}
       </View>
     );

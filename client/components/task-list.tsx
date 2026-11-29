@@ -17,12 +17,15 @@ import { ProgressRing } from "../ui/progress-ring";
 import { FadeIn } from "../ui/fade-in";
 import { DISCLOSURE_HEADER, DisclosureHeader, RowIcon } from "../ui/disclosure-header";
 import { HoverPreview, HoverPreviewBody, HoverPreviewHeader, useHoverPreview, usePreviewWraps } from "../ui/hover-preview";
+import { TextZoomContext, zoomBlockMetrics } from "../ui/text-zoom";
 import { ToolbarCopyButton, ToolbarButton, TooltipAlignContext, TooltipSideContext } from "../ui/toolbar-button";
 import { bindPreviewPointer } from "../web";
 import { BlockPlacementContext } from "../details/contracts";
 import { useEnhancerPreferences } from "../preferences";
 import { detailsApi } from "../details/details-store";
 import { RowMenu, type RowMenuAnchor } from "../details/row-menu";
+import { selectionColorProps } from "./text-selection";
+import { toolbarLabel } from "../i18n/toolbar-strings";
 
 /** The checklist's floating panel: the row preview's own (`useHoverPreview`). */
 export type TaskListPanelControl = ReturnType<typeof useHoverPreview>;
@@ -49,7 +52,7 @@ interface TaskListProps {
   full?: boolean;
 }
 
-/** The static progress ring in the header: as wide as the status icons. */
+/** The static progress ring at the header's end: as wide as the status icons. */
 const PROGRESS_SIZE = DISCLOSURE_HEADER.icon;
 const PROGRESS_STROKE = 2;
 /** The pending ring. */
@@ -66,11 +69,13 @@ const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
 
 /**
  * The agent's checklist as rows (S7 design spec §3.3): a header row —
- * `Tasks 1/4` and a static progress ring — then one row per task in the
- * same status slot as a tool's icon, so a checklist lines up with the calls
- * around it. No frame, no fill. The only motion is the `RunningDot` of the
- * task in progress; the progress ring jumps to its value, and a finished
- * list trades it for a checked circle.
+ * `Tasks 1/4` and a static progress ring at the row's end — then one row
+ * per task in the same status slot as a tool's icon, so a checklist lines up
+ * with the calls around it. No frame, no fill. The only motion is the
+ * `RunningDot` of the task in progress; the ring jumps to its value, and a
+ * finished list trades it for a checked circle and adds "All done" after the
+ * count. The header keeps its "Tasks" label even when the reader
+ * chose icon-only rows: a bare `6/6` reads as nothing.
  *
  * A title is one line until it is tapped, then wraps in full; another tap
  * folds it again. The whole list opens in the row preview's floating panel:
@@ -86,7 +91,8 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
   // The host's list is the source of truth and is re-read on every update; a
   // tap only overrides a task until the host reports a new status for it.
   const placement = useContext(BlockPlacementContext);
-  const detailsEnabled = useEnhancerPreferences().blockDetails && placement !== null && !full;
+  const { blockDetails, language } = useEnhancerPreferences();
+  const detailsEnabled = blockDetails && placement !== null && !full;
   const [listExpanded, setListExpanded] = useState(true);
   const [overrides, setOverrides] = useState<TaskOverrides>(NO_OVERRIDES);
   const tasks = useMemo(() => applyTaskOverrides(data.tasks, overrides), [data.tasks, overrides]);
@@ -122,8 +128,10 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
   const completedCount = tasks.filter((t) => t.status === "completed").length;
   const totalCount = tasks.length;
   const allDone = totalCount > 0 && completedCount === totalCount;
-  const rowHeight = compact ? tokens.typography.block.rowHeight.compact : tokens.typography.block.rowHeight.desktop;
-  const block = tokens.typography.block;
+  // In the details panel the list follows its text size (pinch, toolbar, badge).
+  const zoom = useContext(TextZoomContext);
+  const block = useMemo(() => zoomBlockMetrics(tokens.typography.block, zoom), [tokens.typography.block, zoom]);
+  const rowHeight = compact ? block.rowHeight.compact : block.rowHeight.desktop;
 
   const styles = useMemo(
     () =>
@@ -151,6 +159,7 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
         slot: {
           width: DISCLOSURE_HEADER.iconSlot,
           paddingRight: DISCLOSURE_HEADER.iconSlotPad,
+          marginRight: DISCLOSURE_HEADER.slotTrim,
           alignSelf: "stretch",
           alignItems: "center",
           justifyContent: "center",
@@ -188,6 +197,18 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
           ...unselectable,
         },
         spacer: { flex: 1 },
+        // A node target takes the row's free width itself.
+        progressTarget: {
+          flex: 1,
+          minWidth: 0,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: DISCLOSURE_HEADER.gap,
+        },
+        allDone: {
+          color: tokens.success,
+          flexShrink: 1,
+        },
         ring: {
           width: RING,
           height: RING,
@@ -261,7 +282,7 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
           color: tokens.foregroundMuted,
         },
       }),
-    [tokens, rowHeight],
+    [tokens, block, rowHeight],
   );
 
   const toggleStatus = (task: TaskItemData) => {
@@ -283,7 +304,22 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
   // A live checklist always arrives as "Checklist Progress"; only a named
   // phase says something the header does not.
   const phase = data.phaseName && data.phaseName !== "Checklist Progress" ? data.phaseName : null;
-  const progress = allDone ? (
+  const allDoneLabel = toolbarLabel("All done", language);
+  // The count and, once finished, "All done", right after the label.
+  const progress = (
+    <>
+      <Text selectable={false} style={styles.headerCount}>
+        {`${completedCount}/${totalCount}`}
+      </Text>
+      {allDone ? (
+        <Text selectable={false} numberOfLines={1} style={[styles.headerCount, styles.allDone]}>
+          {allDoneLabel}
+        </Text>
+      ) : null}
+    </>
+  );
+  // At the row's end: a ring while tasks remain, a checked circle once done.
+  const mark = allDone ? (
     <Icon name="CircleCheck" size={PROGRESS_SIZE} color={tokens.success} />
   ) : (
     <ProgressRing
@@ -308,9 +344,7 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
       <Text selectable={false} style={styles.headerTitle}>
         Tasks
       </Text>
-      <Text selectable={false} style={styles.headerCount}>
-        {`${completedCount}/${totalCount}`}
-      </Text>
+      {progress}
       {phase ? (
         <Text selectable={false} numberOfLines={1} style={styles.phase}>
           {phase}
@@ -318,7 +352,7 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
       ) : (
         <View style={styles.spacer} />
       )}
-      {progress}
+      {mark}
       {panel.pop ? (
         // At the row's end, in the timeline: its name opens above and leftwards.
         <TooltipSideContext.Provider value="auto">
@@ -345,9 +379,10 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
         <BlockPlacementContext.Provider value={{ ...placement!, kind: "todo" }}>
           <View ref={setHeader}>
             <DisclosureHeader expanded={listExpanded} onToggle={() => setListExpanded((value) => !value)}
-            tokens={tokens} compact={compact} verb="Tasks" target={`${completedCount}/${totalCount}`}
+            tokens={tokens} compact={compact} verb="Tasks" keepVerb target={<View style={styles.progressTarget}>{progress}</View>}
+            accessibilityLabel={`Tasks ${completedCount}/${totalCount}${allDone ? `, ${allDoneLabel}` : ""}`}
             icon={<RowIcon name="ListChecks" />} detailsTitle="Tasks" detailsSubtitle={[`${completedCount}/${totalCount}`]}
-            metaLead={progress}
+            metaLead={mark}
             detailsIcon="ListChecks" previewKey={detailsKey} actionsActive={menuAnchor !== null}
             previewContent={() => <TaskListPreview data={data} tokens={tokens} compact={compact} />}
             copyItems={() => [{ id: "text", label: "Copy", icon: "Copy", text: taskListCopyText(data) }]} />
@@ -399,7 +434,7 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
               )}
               <Text
                 // A long press opens the panel, where the titles are selectable.
-                selectable={!longPress}
+                selectable={!longPress} {...selectionColorProps()}
                 numberOfLines={isOpen ? 0 : 1}
                 {...(full
                   ? null
@@ -428,14 +463,14 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
                 </Text>
               ) : null}
               {task.duration ? (
-                <Text selectable style={[styles.meta, isOpen && styles.firstLine]}>
+                <Text selectable {...selectionColorProps()} style={[styles.meta, isOpen && styles.firstLine]}>
                   {task.duration}
                 </Text>
               ) : null}
             </View>
             {isBlocked && isBlockedOpen && task.blockerReason ? (
               <FadeIn style={styles.reason}>
-                <Text selectable style={styles.reasonText}>
+                <Text selectable {...selectionColorProps()} style={styles.reasonText}>
                   {task.blockerReason}
                 </Text>
               </FadeIn>
@@ -445,7 +480,7 @@ export function TaskList({ data, tokens, compact = false, onToggleTask, panel: s
       })}
       {detailsEnabled && menuAnchor ? <RowMenu anchor={menuAnchor} title="Tasks" hasBody
         copyItems={[{ id: "text", label: "Copy", icon: "Copy", text: taskListCopyText(data) }]}
-        expanded={listExpanded} tokens={tokens} onOpen={() => detailsApi.open(placement!.agentId, detailsKey)}
+        expanded={listExpanded} tokens={tokens} onOpen={(form) => detailsApi.open(placement!.agentId, detailsKey, { form })}
         onToggle={() => setListExpanded((value) => !value)} onClose={closeMenu} /> : null}
       {shared || full ? null : <TaskListPanel panel={own} data={data} tokens={tokens} compact={compact} />}
     </View>

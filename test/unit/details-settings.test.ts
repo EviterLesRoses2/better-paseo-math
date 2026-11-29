@@ -7,11 +7,18 @@ const state = vi.hoisted(() => ({ pointer: true, sync: "ready" as "ready" | "inv
 vi.mock("react-native", () => import("./helpers/rn-mock"));
 vi.mock("@getpaseo/plugin/client", async (original) => {
   const rpc = async () => ({ state: "idle", entries: [], error: null });
-  return { ...await original<object>(), useRpc: () => rpc };
+  // Every plugin surface renders under its installation's Paseo client.
+  const paseo = {};
+  return {
+    ...await original<object>(),
+    usePaseo: () => paseo,
+    useRpc: () => rpc,
+    useSettings: () => ({ status: "loading", saving: false, saveError: null, save: async () => true, reset: async () => true }),
+  };
 });
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const rn = await import("./helpers/rn-mock");
-  return { TextInput: rn.TextInput, useToast: () => ({ show() {}, error() {} }) };
+  return { Icon: rn.View, TextInput: rn.TextInput, useToast: () => ({ show() {}, error() {} }) };
 });
 vi.mock("../../client/ui/use-input-capabilities", () => ({
   useInputCapabilities: (compact = false) => ({ hover: state.pointer, touch: !state.pointer, compact, native: false }),
@@ -216,7 +223,7 @@ describe("block details settings", () => {
     const switches = () => renderer.root.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "switch");
     const chatOnly = () => switches().filter((node) => ["Block details panel (preview)", "Enhanced prompt bubble", "Tight rows"].includes(node.props.accessibilityLabel));
     expect(chatOnly()).toEqual([]);
-    act(() => switchControl(renderer.root, "Enable Better Paseo chat").props.onPress());
+    act(() => switchControl(renderer.root, "Enhance conversation timeline").props.onPress());
     expect(getEnhancerPreferences().chatEnabled).toBe(true);
     expect(chatOnly()).toHaveLength(3);
     act(() => renderer.unmount());

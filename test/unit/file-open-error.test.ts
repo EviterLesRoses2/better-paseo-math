@@ -11,7 +11,22 @@ describe("file open errors", () => {
     expect(fileOpenError({ error: "Failed to open file with vscode (exit 1): Error detail", errorKind: "launch_failed", errorApp: "vscode" }, "zh")).toBe("VS Code 打开失败（退出码 1）：Error detail");
     expect(fileOpenError({ error: "spawn /usr/bin/code ENOENT", errorKind: "launch_failed", errorApp: "vscode" }, "zh")).toBe("VS Code 打开失败：spawn /usr/bin/code ENOENT");
     expect(fileOpenError({ error: "pending", errorKind: "launch_unconfirmed" }, "zh")).toBe("无法确认是否打开，目标可能已经打开");
+    expect(fileOpenError({ error: "No such file or folder: /work/app/design", errorKind: "missing" }, "zh")).toBe("daemon 主机上没有这个文件或文件夹：/work/app/design");
+    expect(fileOpenError({ error: "No such file or folder: /work/app/design", errorKind: "missing" }, "en")).toBe("No such file or folder: /work/app/design");
     expect(fileOpenError({ error: "missing", errorKind: "editor_unavailable", errorApp: "zed" }, "en")).toBe("missing");
+  });
+
+  it.each(["en", "zh"] as const)("provides a general system opener fix in %s and retains details", (language) => {
+    const message = fileOpenError({ error: "spawn xdg-open ENOENT", errorKind: "launch_failed", errorApp: "system", errorCode: "system_opener_unavailable" }, language);
+    expect(message).toContain("spawn xdg-open ENOENT");
+    expect(message).toContain("PATH");
+    expect(message).not.toMatch(/Markdown|markdown/);
+  });
+
+  it("recognizes the previously deployed server's error kind", () => {
+    const message = fileOpenError({ error: "spawn xdg-open ENOENT", errorKind: "system_opener_unavailable", errorApp: "system" }, "zh");
+    expect(message).toContain("spawn xdg-open ENOENT");
+    expect(message).toContain("PATH");
   });
 
   it("preserves errors from older servers without a structured kind", () => {

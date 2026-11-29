@@ -6,6 +6,8 @@ vi.mock("react-native", () => import("./helpers/rn-mock"));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ Icon: (props: unknown) => React.createElement("Icon", props as never), useToast: () => ({ show() {}, error() {} }) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { afterEach, describe, expect, it } from "vitest";
+import { StyleSheet } from "react-native";
+import { MENU } from "../../client/ui/menu/menu-model";
 import type { PluginButton, PluginComposerPillContribution } from "@getpaseo/plugin/client";
 import {
   AGENT_PILL_PAGE,
@@ -14,7 +16,9 @@ import {
   parseTimelineLevelArgument,
   setTimelineLevelToast,
   timelineLevelButton,
+  timelineLevelStrings,
 } from "../../client/timeline-level-control";
+import { SETTINGS_STRINGS } from "../../client/i18n/settings-page-strings";
 import { setSettingsTab, settingsTab } from "../../client/settings-tab";
 import { DEFAULT_PREFERENCES, getEnhancerPreferences, resetEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
 
@@ -104,11 +108,14 @@ async function settle() {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
+const MENU_THEME = { colors: { surface0: "#ffffff", surface1: "#f7f7f7", surface2: "#eeeeee", border: "#e5e5e5", foreground: "#111111", foregroundMuted: "#737373",
+  accent: "#2f7d4f", accentForeground: "#ffffff", statusSuccess: "#1f8a5b", statusWarning: "#a36a00", statusDanger: "#c2412f" } };
+
 function menuItems(button: PluginButton, close = () => {}, compact = false) {
   if (button.behavior.kind !== "popover") throw new Error("expected a popover");
   const Content = button.behavior.Content;
   let renderer!: TestRenderer.ReactTestRenderer;
-  act(() => { renderer = TestRenderer.create(React.createElement(Content, { theme: { colors: { foreground: "black", foregroundMuted: "gray", border: "gray", surface2: "gray" } }, layout: { compact }, host: { id: "h", label: "h" }, context: "agent", agentId: "a", workspaceId: "w", close } as never)); });
+  act(() => { renderer = TestRenderer.create(React.createElement(Content, { theme: MENU_THEME, layout: { compact }, host: { id: "h", label: "h" }, context: "agent", agentId: "a", workspaceId: "w", close } as never)); });
   const rows = renderer.root.findAll((node) => String(node.type) === "Pressable" && node.props.accessibilityRole === "radio");
   const result = rows.map((node, index) => ({ id: ["simple", "standard", "detailed"][index], title: node.findAllByType("Text" as never)[0]!.props.children as string, description: node.findAllByType("Text" as never)[1]!.props.children as string,
     icon: node.findAllByType("Icon" as never)[0]!.props.name as string, checked: node.props.accessibilityState.checked as boolean, press: node.props.onPress as () => void }));
@@ -122,31 +129,45 @@ afterEach(() => {
 });
 
 describe("timeline level pill", () => {
-  it.each([false, true])("matches the host menu density for compact=%s", (compact) => {
+  it.each(["en", "zh"] as const)("uses the same chat switch label in the menu and settings for %s", (language) => {
+    expect(timelineLevelStrings({ ...DEFAULT_PREFERENCES, language }).chat).toBe(SETTINGS_STRINGS[language].chatEnabledTitle);
+  });
+
+  it.each([false, true])("draws the plugin's one menu row for compact=%s", (compact) => {
     const button = timelineLevelButton(DEFAULT_PREFERENCES, () => {});
     if (button.behavior.kind !== "popover") throw new Error("expected a popover");
     const Content = button.behavior.Content;
     let renderer!: TestRenderer.ReactTestRenderer;
-    act(() => { renderer = TestRenderer.create(React.createElement(Content, { theme: { colors: { foreground: "black", foregroundMuted: "gray", border: "gray", surface2: "gray" } }, layout: { compact }, host: { id: "h", label: "h" }, context: "agent", agentId: "a", workspaceId: "w", close() {} } as never)); });
+    act(() => { renderer = TestRenderer.create(React.createElement(Content, { theme: MENU_THEME, layout: { compact }, host: { id: "h", label: "h" }, context: "agent", agentId: "a", workspaceId: "w", close() {} } as never)); });
     const rows = renderer.root.findAll((node) => String(node.type) === "Pressable" && node.props.accessibilityRole === "radio");
+    expect(rows).toHaveLength(3);
     for (const row of rows) {
-      expect(row.props.style.minHeight).toBe(compact ? 44 : 28);
-      const label = row.findAllByType("Text" as never)[0]!;
-      expect(label.props.style).toMatchObject({ fontSize: 13, lineHeight: 17 });
-      expect(row.findAllByType("Text" as never)[1]!.props.style).toMatchObject({ fontSize: 11, lineHeight: 15 });
+      // A task card's menu row: 6 pt corner, a 44 two-line row (a finger's 44 on phones too).
+      const style = StyleSheet.flatten(row.props.style);
+      // Grown with the host's UI size, as every task board menu row is.
+      expect(style.height).toBeGreaterThanOrEqual(MENU.detailRowHeight);
+      expect(style).toMatchObject({ borderRadius: MENU.rowRadius, marginHorizontal: MENU.inset });
+      expect(StyleSheet.flatten(row.findAllByType("Text" as never)[0]!.props.style).fontSize).toBeGreaterThanOrEqual(MENU.fontSize);
+      expect(row.findAllByType("Icon" as never)[0]!.props.size).toBe(MENU.icon);
     }
     // The compact sheet header already carries the title, so the menu draws it only on wide layouts.
     const titles = renderer.root.findAll((node) => String(node.type) === "Text" && node.props.children === "Agent steps");
-    if (compact) expect(titles).toEqual([]);
-    else expect(titles[0]!.props.style).toMatchObject({ fontSize: 14, fontWeight: "normal" });
+    expect(titles).toHaveLength(compact ? 0 : 1);
     const settings = renderer.root.findAll((node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === "Chat settings")[0]!;
-    if (compact) {
-      expect(settings.props.style.minHeight).toBe(44);
-      expect(settings.findByType("Text" as never).props.children).toBe("Chat settings");
-    }
+    expect(settings.findByType("Icon" as never).props).toMatchObject({ name: "Settings", size: MENU.icon });
+    const toggle = renderer.root.find((node) => String(node.type) === "Pressable" && node.props.accessibilityRole === "switch");
+    const toggleStyle = StyleSheet.flatten(toggle.props.style);
+    expect(toggleStyle.height).toBeGreaterThanOrEqual(compact ? 44 : MENU.rowHeight);
+    expect(toggleStyle.borderRadius).toBe(MENU.rowRadius);
     const menu = renderer.root.findAll((node) => String(node.type) === "View" && node.props.testID === "timeline-level-menu")[0]!;
-    expect(menu.props.style).toEqual(compact ? undefined : { margin: -8 });
-    if (!compact) expect(menu.findAll((node) => String(node.type) === "View" && node.props.style?.height === 0.5)).toHaveLength(1);
+    // Wide: the host's 12 pt padding gives way to the menu's own insets.
+    expect(menu.props.style).toEqual(compact ? undefined : { margin: -12, paddingVertical: MENU.padV });
+    const children = menu.findAll((node) => String(node.type) === "Pressable" || (String(node.type) === "View" && node.props.testID === "chat-switch-divider"));
+    const divider = children.find((node) => node.props.testID === "chat-switch-divider")!;
+    expect(children.indexOf(divider)).toBeGreaterThan(children.indexOf(rows[2]!));
+    expect(children.indexOf(toggle)).toBe(children.indexOf(divider) + 1);
+    // Chat settings is the last row in both layouts, under the switch.
+    expect(children.indexOf(settings)).toBe(children.indexOf(toggle) + 1);
     act(() => renderer.unmount());
   });
 
@@ -174,7 +195,7 @@ describe("timeline level pill", () => {
     expect(button.icon).toBe("ListCollapse");
     expect(menuItems(button).rows.map(({ id, title, description, icon }) => [id, title, description, icon])).toEqual([
       ["simple", "简洁", "只看对话和结果", "MessageSquareText"],
-      ["standard", "标准", "加上改动和失败步骤", "FileText"],
+      ["standard", "标准", "汇总改动，列出失败", "FileText"],
       ["detailed", "详细", "显示每一步", "ListChecks"],
     ]);
   });
@@ -182,11 +203,37 @@ describe("timeline level pill", () => {
   it.each([false, true])("shows English descriptions in both layouts (compact=%s)", (compact) => {
     updateEnhancerPreferences({ language: "en" });
     const rows = menuItems(timelineLevelButton(getEnhancerPreferences(), () => {}), () => {}, compact).rows;
-    expect(rows.map((row) => row.description)).toEqual(["Conversation and results", "Changes and failed steps", "Every step"]);
+    expect(rows.map((row) => row.description)).toEqual(["Conversation and results", "Summarize changes, show failures", "Every step"]);
   });
 
-  it("hides while Better Paseo chat is off", () => {
-    expect(timelineLevelButton({ ...DEFAULT_PREFERENCES, chatEnabled: false }, () => {}).visible).toBe(false);
+  it.each([false, true])("keeps the switch accessible and synchronized (compact=%s)", (compact) => {
+    updateEnhancerPreferences({ timelineLevel: "detailed" });
+    const client = fakeClient();
+    const control = createTimelineLevelControl(client);
+    control.request("a", "w");
+    const button = client.pills[0]!.button;
+    if (button.behavior.kind !== "popover") throw new Error("expected a popover");
+    const Content = button.behavior.Content;
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => { renderer = TestRenderer.create(React.createElement(Content, { theme: MENU_THEME, layout: { compact }, host: { id: "h", label: "h" }, context: "agent", agentId: "a", workspaceId: "w", close() {} } as never)); });
+    const toggle = () => renderer.root.findByProps({ accessibilityRole: "switch" });
+    const levels = () => renderer.root.findAll((node) => String(node.type) === "Pressable" && node.props.accessibilityRole === "radio");
+    expect(levels()).toHaveLength(3);
+    expect(toggle().props.accessibilityState.checked).toBe(true);
+    act(() => toggle().props.onPress());
+    expect(getEnhancerPreferences().chatEnabled).toBe(false);
+    expect(client.pills[0]!.button.visible).toBe(true);
+    expect(toggle().props.accessibilityState.checked).toBe(false);
+    expect(levels()).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ testID: "chat-switch-divider" })).toHaveLength(0);
+    expect(renderer.root.findAll((node) => String(node.type) === "Pressable" && node.props.accessibilityLabel === "Chat settings")).toHaveLength(1);
+    expect(getEnhancerPreferences().timelineLevel).toBe("detailed");
+    act(() => toggle().props.onPress());
+    expect(toggle().props.accessibilityState.checked).toBe(true);
+    expect(levels()).toHaveLength(3);
+    expect(levels()[2]!.props.accessibilityState.checked).toBe(true);
+    act(() => renderer.unmount());
+    control.remove();
   });
 
   it("registers one pill per agent, however many rows ask", () => {
@@ -254,8 +301,8 @@ describe("timeline level pill", () => {
     updateEnhancerPreferences({ hoverPreview: false });
     expect(client.pills[0]!.updates).toBe(0);
     updateEnhancerPreferences({ chatEnabled: false });
-    expect(client.pills[0]!.updates).toBe(1);
-    expect(client.pills[0]!.button.visible).toBe(false);
+    expect(client.pills[0]!.updates).toBe(0);
+    expect(client.pills[0]!.button.visible).toBe(true);
     control.remove();
   });
 

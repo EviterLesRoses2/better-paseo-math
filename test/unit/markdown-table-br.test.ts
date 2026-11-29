@@ -18,6 +18,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 vi.mock("@getpaseo/plugin/client", () => ({
   useSettings: () => ({ data: undefined }),
   useRpc: () => async () => null,
+  usePaseo: () => null,
 }));
 vi.mock("../../client/components/markdown/render/use-formula", () => ({
   useFormula: () => ({
@@ -48,7 +49,7 @@ const theme = buildThemeTokens({
 });
 
 function table(source: string, open = false): Tokens.Table {
-  const token = lexBlock(source, open, true)[0];
+  const token = lexBlock(source, open, true, true)[0];
   expect(token?.type).toBe("table");
   return token as Tokens.Table;
 }

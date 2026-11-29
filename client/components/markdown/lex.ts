@@ -6,10 +6,11 @@
  * of a streaming reply, or the same snippet in another message, is never
  * lexed twice. Pure module: no React.
  */
-import { Lexer, type MarkedOptions, type Token } from "../../vendor/marked";
+import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../../vendor/marked";
 import { perfCount, perfOn } from "../../debug/perf";
 import { insightStart, insightTokenizer } from "./insight";
 import { inlineMathStart, inlineMathTokenizer, protectMathTablePipes } from "./inline-math-token";
+import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
 
 /**
  * Display math stays together while streaming, including before the closing
@@ -54,6 +55,29 @@ export function isInlineHtmlLineBreak(token: { raw: string; inRawBlock?: boolean
   return !token.inRawBlock && HTML_LINE_BREAK.test(token.raw);
 }
 
+const BARE_URL_START = /^(?:(?:https?|ftp):\/\/|www\.)/i;
+
+/**
+ * CJK and full-width punctuation: dashes, curly quotes, the ellipsis, the CJK
+ * symbols block (、。「」…) and the full-width forms (，：；！？（）…).
+ * A URL never contains these unencoded, but a Chinese sentence puts one right
+ * after a URL without a space.
+ */
+const WIDE_PUNCTUATION = /[\u2014\u2018-\u201f\u2026\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/;
+
+/**
+ * A bare URL that stops at CJK punctuation. GFM's extended autolink runs to
+ * the next space or `<`, so in `打开 http://a.io/x，然后看。` the link would take
+ * `，然后看。` too. Only the URL is cut: the rest goes back to the lexer, so its
+ * markdown still renders. CJK letters are left in the URL (`/wiki/中文`).
+ */
+function bareUrlTokenizer(this: TokenizerThis, src: string): Token | undefined {
+  if (this.lexer.state.inLink || !BARE_URL_START.test(src)) return undefined;
+  const stop = src.search(WIDE_PUNCTUATION);
+  if (stop < 0) return undefined;
+  return this.lexer.options.tokenizer?.url(src.slice(0, stop)) ?? undefined;
+}
+
 /**
  * The options every lexer in the engine uses. Extensions are given in the
  * shape `marked.use` would build, so no global marked instance is touched.
@@ -63,8 +87,21 @@ export const LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
   extensions: {
     renderers: {},
     childTokens: {},
+    block: [mathTokenizer as never, insightTokenizer, codexBlockTokenizer as never],
+    inline: [bareUrlTokenizer as never, codexInlineTokenizer as never],
+    startBlock: [mathStart, insightStart, codexBlockStart],
+    startInline: [codexInlineStart],
+  },
+});
+
+const LITERAL_OPTIONS: MarkedOptions = withTokenizerOverrides({
+  ...LEXER_OPTIONS,
+  extensions: {
+    renderers: {}, childTokens: {},
     block: [mathTokenizer as never, insightTokenizer],
+    inline: [bareUrlTokenizer as never],
     startBlock: [mathStart, insightStart],
+    startInline: [],
   },
 });
 
@@ -101,14 +138,27 @@ function withTokenizerOverrides(options: MarkedOptions): MarkedOptions {
   return options;
 }
 
-const MATH_LEXER_OPTIONS: MarkedOptions = {
+const MATH_LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
   ...LEXER_OPTIONS,
-  extensions: { ...LEXER_OPTIONS.extensions!, inline: [inlineMathTokenizer], startInline: [inlineMathStart] },
-};
+  extensions: {
+    ...LEXER_OPTIONS.extensions!,
+    inline: [inlineMathTokenizer, bareUrlTokenizer as never, codexInlineTokenizer as never],
+    startInline: [inlineMathStart, codexInlineStart],
+  },
+});
+
+const LITERAL_MATH_LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
+  ...LITERAL_OPTIONS,
+  extensions: {
+    ...LITERAL_OPTIONS.extensions!,
+    inline: [inlineMathTokenizer, bareUrlTokenizer as never],
+    startInline: [inlineMathStart],
+  },
+});
 
 /** Block-level tokens only: what the splitter needs, without inline work. */
-export function lexBlockTokens(markdown: string): Token[] {
-  return new Lexer(LEXER_OPTIONS).blockTokens(markdown);
+export function lexBlockTokens(markdown: string, codex = true): Token[] {
+  return new Lexer(codex ? LEXER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
 }
 
 function lexWithInline(raw: string, options: MarkedOptions): Token[] {
@@ -141,23 +191,25 @@ const tails = new Map<string, Token[]>();
  * treat the result as read-only: it is shared by every block with this
  * source. `open` marks the tail of a reply that is still streaming.
  */
-export function lexBlock(raw: string, open = false, inlineMath = false): Token[] {
-  // Distinguish math-enabled and ordinary source with independent key prefixes.
-  const cacheKey = inlineMath ? `math:${raw}` : `plain:${raw}`;
-  const options = inlineMath ? MATH_LEXER_OPTIONS : LEXER_OPTIONS;
-  const hit = lru.get(cacheKey);
+export function lexBlock(raw: string, open = false, codex = true, inlineMath = false): Token[] {
+  // Distinguish codex/math presets with independent key prefixes.
+  const key = `${codex ? "1" : "0"}${inlineMath ? "m" : "p"}:${raw}`;
+  const options = codex
+    ? (inlineMath ? MATH_LEXER_OPTIONS : LEXER_OPTIONS)
+    : (inlineMath ? LITERAL_MATH_LEXER_OPTIONS : LITERAL_OPTIONS);
+  const hit = lru.get(key);
   if (hit !== undefined) {
     // Re-inserting moves the key to the young end of the insertion order.
-    lru.delete(cacheKey);
-    lru.set(cacheKey, hit);
+    lru.delete(key);
+    lru.set(key, hit);
     return hit;
   }
   if (!open && perfOn()) perfCount("md.lexFinalMiss");
   if (open) {
-    const tail = tails.get(cacheKey);
+    const tail = tails.get(key);
     if (tail !== undefined) return tail;
     const tokens = lexWithInline(raw, options);
-    tails.set(cacheKey, tokens);
+    tails.set(key, tokens);
     if (tails.size > TAIL_LIMIT) {
       const oldest = tails.keys().next().value;
       if (oldest !== undefined) tails.delete(oldest);
@@ -165,7 +217,7 @@ export function lexBlock(raw: string, open = false, inlineMath = false): Token[]
     return tokens;
   }
   const tokens = lexWithInline(raw, options);
-  lru.set(cacheKey, tokens);
+  lru.set(key, tokens);
   while (lru.size > LRU_LIMIT) {
     const oldest = lru.keys().next().value;
     if (oldest === undefined) break;

@@ -16,7 +16,7 @@ function formulas(markdown: string, enabled = true): Array<[string, string]> {
     }
     for (const field of ["tokens", "items", "header", "rows"]) if (Array.isArray(node[field])) visit(node[field]);
   }
-  visit(lexBlock(markdown, false, enabled));
+  visit(lexBlock(markdown, false, true, enabled));
   return found;
 }
 
@@ -58,7 +58,7 @@ describe("inline LaTeX in Better Paseo Markdown", () => {
     }
     expect(cache.blocks).toEqual(["前文\n\n", `${table}\n\n`, "后文"]);
     expect(lexBlockTokens(table)[0]).toMatchObject({ type: "table", raw: table });
-    expect(lexBlock(table, false, true)[0]).toMatchObject({
+    expect(lexBlock(table, false, true, true)[0]).toMatchObject({
       type: "table", raw: table, align: [null, "center", "right"],
       rows: [
         [{ text: "数学形式" }, { text: String.raw`\(\big|x\big|\)` }, { text: String.raw`$\frac{|x|}{y}$（上界）` }],
@@ -70,7 +70,7 @@ describe("inline LaTeX in Better Paseo Markdown", () => {
       String.raw`\big|x\big|`, String.raw`\frac{|x|}{y}`,
     ]);
     const header = table.split("\n")[0]!;
-    expect(lexBlock(repairTail(header), true, true)[0]).toMatchObject({
+    expect(lexBlock(repairTail(header), true, true, true)[0]).toMatchObject({
       type: "table", align: [null, null, null],
     });
   });
@@ -81,7 +81,7 @@ describe("inline LaTeX in Better Paseo Markdown", () => {
       String.raw`| \| | \(x|y\) |`,
       "| `$x\\|y$` | end |",
     ].join("\n");
-    expect(lexBlock(table, false, true)[0]).toMatchObject({
+    expect(lexBlock(table, false, true, true)[0]).toMatchObject({
       type: "table", raw: table,
       rows: [
         [{ text: "|" }, { text: String.raw`\(x|y\)` }],
@@ -112,7 +112,7 @@ describe("inline LaTeX in Better Paseo Markdown", () => {
 
   it("keeps valid column breaks when literal dollar signs span cells", () => {
     const table = "| $x | y$ | End |\n| --- | --- | --- |\n| $a | b$ | Last |";
-    expect(lexBlock(table, false, true)[0]).toMatchObject({
+    expect(lexBlock(table, false, true, true)[0]).toMatchObject({
       type: "table", raw: table, header: [{ text: "$x" }, { text: "y$" }, { text: "End" }],
       rows: [[{ text: "$a" }, { text: "b$" }, { text: "Last" }]],
     });

@@ -1,16 +1,20 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { revealPathRpc } from "../../shared/file-rpc";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { spawn, editorCommand, settings, EditorUnavailableError } = vi.hoisted(() => ({
+const { spawn, editorCommand, settings, home, EditorUnavailableError } = vi.hoisted(() => ({
   spawn: vi.fn(),
   editorCommand: vi.fn(),
   settings: { app: "system", status: "ready" },
+  home: { path: "" },
   EditorUnavailableError: class EditorUnavailableError extends Error {},
 }));
+vi.mock("node:os", async (actual) => ({ ...(await actual<typeof import("node:os")>()), homedir: () => home.path }));
 vi.mock("../../server/editor-target", async (actual) => {
   const real = await actual<typeof import("../../server/editor-target")>();
   return { ...real, editorCommand, EditorUnavailableError };
@@ -28,19 +32,29 @@ beforeAll(async () => {
     queueMicrotask(() => { child.emit("spawn"); child.emit("exit", 0); });
     return child;
   });
-  root = await mkdtemp(join(tmpdir(), "file-reveal-"));
+  root = await mkdtemp(join(tmpdir(), "file-reveal home-"));
+  home.path = root;
   await writeFile(join(root, "notes.md"), "# notes\n");
   await writeFile(join(root, "Better Paseo Icon.html"), "<html></html>");
   await writeFile(join(root, "run"), "#!/bin/sh\n");
   await writeFile(join(root, "setup.exe"), "fixture\n");
   await chmod(join(root, "run"), 0o755);
+  await mkdir(join(root, "Tool.app"));
+  await writeFile(join(root, "tool.jar"), "fixture\n");
+  await mkdir(join(root, "src"));
+  if (process.platform !== "win32") {
+    await symlink("Tool.app", join(root, "app-link.md"));
+    await symlink("tool.jar", join(root, "jar-link.md"));
+    await symlink("run", join(root, "run-link.md"));
+    await symlink("src", join(root, "src-link"));
+  }
 });
 
 afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function revealHandler(): Promise<Handler> {
+async function revealHandler(name = "file.reveal"): Promise<Handler> {
   const { default: contribute } = await import("../../index.server");
   const handlers = new Map<string, Handler>();
   const server = new Proxy({}, {
@@ -49,13 +63,26 @@ async function revealHandler(): Promise<Handler> {
       : () => () => {},
   }) as PluginServerContext;
   contribute(server);
-  return handlers.get("file.reveal")!;
+  return handlers.get(name)!;
 }
+
+it("reports the daemon home directory", async () => {
+  const readHome = await revealHandler("file.home");
+  expect(await readHome({})).toEqual({ home: root });
+});
 
 describe("file.reveal on macOS", () => {
   const nativePlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
   beforeEach(() => { Object.defineProperty(process, "platform", { ...nativePlatform, value: "darwin" }); });
   afterEach(() => { Object.defineProperty(process, "platform", nativePlatform); });
+  it("opens home-relative paths on the daemon, including selectors and spaces", async () => {
+    spawn.mockClear();
+    const reveal = await revealHandler();
+    await expect(reveal({ cwd: "/other", path: "~/notes.md:3" })).resolves.toEqual({ revealed: join(root, "notes.md"), error: null });
+    await expect(reveal({ cwd: "/other", path: "~/Better Paseo Icon.html" })).resolves.toEqual({ revealed: join(root, "Better Paseo Icon.html"), error: null });
+    expect(spawn).toHaveBeenLastCalledWith("open", [join(root, "Better Paseo Icon.html")], expect.anything());
+    spawn.mockClear();
+  });
   it("opens a file in its default app and only reveals an executable", async () => {
     const reveal = await revealHandler();
     await expect(reveal({ cwd: root, path: "notes.md:3" })).resolves.toEqual({ revealed: join(root, "notes.md"), error: null });
@@ -67,6 +94,26 @@ describe("file.reveal on macOS", () => {
     await expect(reveal({ cwd: root, path: "missing.md" })).resolves.toMatchObject({ revealed: null });
     expect(spawn).toHaveBeenCalledTimes(3);
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")("reveals a link whose target would launch, whatever the link is named", async () => {
+    spawn.mockClear();
+    const reveal = await revealHandler();
+    for (const link of ["app-link.md", "jar-link.md", "run-link.md"]) {
+      await expect(reveal({ cwd: root, path: link })).resolves.toMatchObject({ error: null });
+      expect(spawn).toHaveBeenLastCalledWith("open", ["-R", join(root, link)], expect.anything());
+    }
+    await reveal({ cwd: root, path: "src-link" });
+    expect(spawn).toHaveBeenLastCalledWith("open", [join(root, "src-link")], expect.anything());
+    settings.app = "zed";
+    editorCommand.mockClear();
+    try {
+      await reveal({ cwd: root, path: "jar-link.md" });
+      expect(spawn).toHaveBeenLastCalledWith("open", ["-R", join(root, "jar-link.md")], expect.anything());
+      expect(editorCommand).not.toHaveBeenCalled();
+    } finally {
+      settings.app = "system";
+    }
+  });
 
   it("opens in the selected editor and reports an unavailable editor", async () => {
     spawn.mockClear();
@@ -148,7 +195,7 @@ describe("file.reveal on macOS", () => {
     try {
       const reveal = await revealHandler();
       await expect(reveal({ cwd: root, path: "setup.exe", expectedApp: "zed" })).resolves.toMatchObject({ error: null });
-      expect(spawn).toHaveBeenLastCalledWith("explorer.exe", [`/select,${join(root, "setup.exe")}`], expect.anything());
+      expect(spawn).toHaveBeenLastCalledWith("explorer.exe", [`/select,${join(root, "setup.exe").replace(/\//g, "\\")}`], expect.anything());
       expect(editorCommand).not.toHaveBeenCalled();
     } finally {
       settings.app = "system";
@@ -251,5 +298,103 @@ describe("file.reveal on macOS", () => {
     const reveal = await revealHandler();
     await expect(reveal({ cwd: root, path: "notes.md" })).resolves.toMatchObject({ revealed: null, error: "Failed to open file with zed (exit 1)", errorKind: "launch_failed", errorApp: "zed" });
     settings.app = "system";
+  });
+});
+
+it.each(["linux", "freebsd"] as const)("reports a missing %s system opener in a form old clients accept", async (platform) => {
+  const nativePlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...nativePlatform, value: platform });
+  spawn.mockImplementationOnce(() => {
+    const child = new EventEmitter() as EventEmitter & { unref: () => void };
+    child.unref = vi.fn();
+    const error = Object.assign(new Error("spawn xdg-open ENOENT"), { code: "ENOENT", syscall: "spawn xdg-open", path: "xdg-open" });
+    queueMicrotask(() => child.emit("error", error));
+    return child;
+  });
+  try {
+    const reveal = await revealHandler();
+    const result = await reveal({ cwd: root, path: "notes.md" });
+    expect(result).toMatchObject({ error: "spawn xdg-open ENOENT", errorKind: "launch_failed", errorCode: "system_opener_unavailable", errorApp: "system" });
+    expect(revealPathRpc.output.parse(result)).toMatchObject({ errorCode: "system_opener_unavailable" });
+    const oldClientOutput = z.object({ revealed: z.string().nullable(), error: z.string().nullable(), errorKind: z.enum(["settings_unavailable", "settings_unsynced", "editor_unavailable", "launch_failed", "launch_unconfirmed"]).optional(), errorApp: z.string().optional() });
+    expect(oldClientOutput.parse(result)).toMatchObject({ error: "spawn xdg-open ENOENT", errorKind: "launch_failed" });
+    expect(spawn).toHaveBeenLastCalledWith("xdg-open", [root], expect.anything());
+  } finally {
+    Object.defineProperty(process, "platform", nativePlatform);
+  }
+});
+
+it.each([
+  { platform: "linux", app: "system", command: "another-opener" },
+  { platform: "linux", app: "zed", command: "xdg-open" },
+  { platform: "darwin", app: "system", command: "open" },
+] as const)("keeps other missing commands as launch failures: $platform $app", async ({ platform, app, command }) => {
+  const nativePlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...nativePlatform, value: platform });
+  settings.app = app;
+  if (app === "zed") editorCommand.mockReturnValueOnce({ command, args: [], completion: "exit" });
+  spawn.mockImplementationOnce(() => {
+    const child = new EventEmitter() as EventEmitter & { unref: () => void };
+    child.unref = vi.fn();
+    const error = Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT", path: command });
+    queueMicrotask(() => child.emit("error", error));
+    return child;
+  });
+  try {
+    const reveal = await revealHandler();
+    const result = await reveal({ cwd: root, path: "notes.md" });
+    expect(result).toMatchObject({ errorKind: "launch_failed", errorApp: app });
+    expect(result).not.toHaveProperty("errorCode");
+  } finally {
+    settings.app = "system";
+    Object.defineProperty(process, "platform", nativePlatform);
+  }
+});
+
+describe("file.reveal for a path written relative to a neighbouring checkout", () => {
+  const nativePlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  let work = "";
+  let agent = "";
+  beforeAll(async () => {
+    work = join(root, "work");
+    agent = join(work, "app");
+    await mkdir(join(agent, "src"), { recursive: true });
+    await mkdir(join(work, "media", "design", "project"), { recursive: true });
+    await writeFile(join(work, "media", "design", "notes.md"), "# beside\n");
+    await mkdir(join(work, "a", "shared"), { recursive: true });
+    await mkdir(join(work, "b", "shared"), { recursive: true });
+    await mkdir(join(work, ".hidden", "secret"), { recursive: true });
+  });
+  beforeEach(() => { Object.defineProperty(process, "platform", { ...nativePlatform, value: "darwin" }); spawn.mockClear(); });
+  afterEach(() => { Object.defineProperty(process, "platform", nativePlatform); });
+
+  it("opens the one neighbouring folder that has the path", async () => {
+    const reveal = await revealHandler();
+    const project = join(work, "media", "design", "project");
+    await expect(reveal({ cwd: agent, path: join(agent, "design", "project") + "/" })).resolves.toEqual({ revealed: project, error: null });
+    expect(spawn).toHaveBeenLastCalledWith("open", [project], expect.anything());
+    await expect(reveal({ cwd: agent, path: "design/project" })).resolves.toEqual({ revealed: project, error: null });
+  });
+
+  it("reports a missing path, and does not guess between neighbours or look in hidden folders", async () => {
+    const reveal = await revealHandler();
+    for (const path of ["shared", "secret", "nowhere/at/all"]) {
+      // The fixture's home has a space, so the reported path is cut there like any selector.
+      await expect(reveal({ cwd: agent, path: join(agent, path) })).resolves.toEqual({
+        revealed: null, error: expect.stringMatching(/^No such file or folder: \//), errorKind: "missing",
+      });
+    }
+    // A path outside the working directory is not searched for.
+    await expect(reveal({ cwd: join(agent, "src"), path: join(agent, "design", "project") })).resolves.toMatchObject({ errorKind: "missing" });
+    // The search stops below home.
+    await expect(reveal({ cwd: work, path: join(work, "notes.md") })).resolves.toMatchObject({ errorKind: "missing" });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("previews a text file found beside the working directory", async () => {
+    const read = await revealHandler("file.text");
+    await expect(read({ cwd: agent, path: join(agent, "design", "notes.md") })).resolves.toMatchObject({
+      path: join(work, "media", "design", "notes.md"), text: "# beside\n", error: null,
+    });
   });
 });

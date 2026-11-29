@@ -1,5 +1,10 @@
+import { useHomeDirectory } from "../../state/home-directory";
+import { useTodoSummary } from "../data/todo-summary";
+import { selectionWithoutComposer } from "../../components/selection-actions";
+import { PreferenceSyncSlot } from "../../state/preference-sync-slot";
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { SHEET_EDGE, SHEET_SURFACE_INSET } from "../../ui/tokens/sheet";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { tipProps } from "../cards/card-hints";
@@ -158,7 +163,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
       )}
     </>
   );
-  const sheetActions = !tabs && card && props.onSheetClose && !requestInSection(card, board.buttonsFor(card)) ? <SheetFoot><DetailActionBar {...detailActions(board, card)} theme={theme} sidebar onClose={props.onSheetClose} /></SheetFoot> : null;
+  const sheetActions = !tabs && card && props.onSheetClose && !requestInSection(card, board.buttonsFor(card)) ? <SheetFoot><DetailActionBar {...detailActions(board, card)} theme={theme} sidebar onClose={props.onSheetClose} horizontalInset={Platform.OS === "web" ? undefined : SHEET_EDGE - SHEET_SURFACE_INSET} /></SheetFoot> : null;
   // Whether the column's size can change what it draws. A touch card in tabs
   // (the tablet's sheet and floating panel) ignores it: there the layout that
   // follows a card's first frame only drew the whole card again, the same,
@@ -183,7 +188,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
   if (short) {
     const parked = outsideIndicator(props.scrollAll === true && props.touch === true);
     return (
-      <View style={{ flex: 1, minHeight: 0 }} onLayout={onLayout} testID={props.testID ?? "details-sidebar"}>
+      <View {...selectionWithoutComposer} style={{ flex: 1, minHeight: 0 }} onLayout={onLayout} testID={props.testID ?? "details-sidebar"}>
         {/* Keyed by the card: a jump to the parent or back starts at the top. */}
         <SheetScrollRoom>
           <ScrollView key={selection.id ?? ""} style={{ flex: 1, marginRight: parked?.marginRight ?? 0 }} contentContainerStyle={{ gap: DETAIL_CARD.gap, paddingRight: parked?.paddingRight ?? 0 }} {...detailScrollProps("column")} testID="details-sidebar-scroll">
@@ -195,7 +200,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
     );
   }
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: DETAIL_CARD.gap }} onLayout={onLayout} testID={props.testID ?? "details-sidebar"}>
+    <View {...selectionWithoutComposer} style={{ flex: 1, minHeight: 0, gap: DETAIL_CARD.gap }} onLayout={onLayout} testID={props.testID ?? "details-sidebar"}>
       {/* A tabbed card gives up the room inside, above its own foot. */}
       {columns ? <SheetScrollRoom>{content}</SheetScrollRoom> : content}
       {sheetActions}
@@ -243,10 +248,12 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
   const notice: DetailNotice | null = props.shown
     ? null
     : { icon: "EyeOff", text: strings.hidden, action: { label: board.strings.clearFilters, onPress: () => board.setParams((params) => ({ ...clearedParams(params), hideSubtasks: false })) } };
-  const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext } = useDetailReads(board, card);
-  return (
+  const { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo } = useDetailReads(board, card);
+  return (<>
+    <PreferenceSyncSlot />
     <TaskDetailCards
       key={props.tabs ? card.id : undefined}
+      translationAgentId={card.subagent ? card.parent?.id : card.id}
       {...detailActions(board, card)}
       searchQuery={board.params.query}
       theme={props.theme}
@@ -265,6 +272,7 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
       }}
       onSubtaskMenu={props.onMenu}
       titleUpdates={board.callbacks.titleUpdates}
+      todo={todo}
       firstPrompt={firstPrompt}
       sessionTokens={sessionTokens}
       humanMessage={humanMessage}
@@ -278,7 +286,7 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
       onTabChange={(tab) => dispatch({ type: "tab", tab })}
       scrollHeader={props.scrollHeader}
     />
-  );
+  </>);
 }
 
 function SidebarCardMenu(props: { board: BoardController; card: TaskCard; theme: PluginTheme; point: { x: number; y: number }; onClose(): void }) {
@@ -319,6 +327,7 @@ export function useDetailReads(board: BoardController, card: TaskCard | undefine
   const subagent = card?.subagent ? card : undefined;
   const agent = card && !card.subagent ? card : undefined;
   const shown = agent !== undefined;
+  const todo = useTodoSummary(board.paseo, agent?.id ?? "", shown && board.visible);
   const firstPrompt = useFirstPrompt(board.paseo, agent?.id ?? "", shown);
   const live = board.visible && agent !== undefined && turnRunning(agent) && agent.closed !== true;
   const lastMessage = useLastMessage(board.paseo, agent?.id ?? "", agent ? lastMessageVersion(agent) : "", shown, live);
@@ -337,7 +346,7 @@ export function useDetailReads(board: BoardController, card: TaskCard | undefine
   const asking = agent?.lane === "needs_input" && agent.permission?.kind === "question" ? agent.permission : null;
   const questionRead = useQuestionContext(board.paseo, agent?.id ?? "", asking);
   const questionContext = asking && detailsShowNote(questionRead.context, lastMessage.prompt) ? questionRead : null;
-  return subagent ? { ...subagentReads, humanMessage: null, sessionTokens: null, questionContext: null } : { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext };
+  return subagent ? { ...subagentReads, humanMessage: null, sessionTokens: null, questionContext: null, todo: null } : { firstPrompt, humanMessage, lastMessage, sessionTokens, questionContext, todo };
 }
 
 /**
@@ -526,6 +535,7 @@ interface GroupRow {
  * while `board.showEmptyGroups` is on.
  */
 function GroupCard(props: { board: BoardController; options: ShownFilterOptions; theme: PluginTheme; tokens: TaskTokens; touch: boolean }) {
+  const home = useHomeDirectory();
   const { board, options, tokens } = props;
   const strings = board.strings.sidebar;
   const scale = useTasksFontScale();
@@ -577,11 +587,11 @@ function GroupCard(props: { board: BoardController; options: ShownFilterOptions;
         ...pick(project),
         lead: <ProjectIcon location={project.group} size={16} hostId={board.hostId} />,
         iconFor: project.group.projectIcon === null ? project.id : undefined,
-        detail: project.group.projectPath ? tildePath(project.group.projectPath) : undefined,
+        detail: project.group.projectPath ? tildePath(project.group.projectPath, home) : undefined,
         toggle: () => board.setParams((params) => toggleProject(params, project)),
       }))
       .sort(byCount);
-  }, [kind, options, board, tokens]);
+  }, [kind, options, board, tokens, home]);
   const words = searchWords(query);
   const visibleRows = rows.filter((row) => matchesSearch([row.label, row.detail], words));
   useRequestProjectIcons([...new Set(rows.flatMap((row) => (row.iconFor ? [row.iconFor] : [])))], board.tasks.requestProjectIcon);

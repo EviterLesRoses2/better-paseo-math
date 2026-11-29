@@ -15,6 +15,7 @@ vi.mock("@getpaseo/plugin/client", async () => {
   const rpc = async () => ({ state: "idle", entries: [], error: null });
   return {
     useAgent: () => "/work",
+    usePaseo: () => null,
     useRpc: (contract: { name: string }) => contract.name === "file.reveal" ? mocks.reveal : rpc,
     useSettings: () => ({ status: "ready", revision: "r1", saving: false, values: DEFAULT_SIDECHAT_SETTINGS, save: mocks.save, reset: mocks.reset }),
   };

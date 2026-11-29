@@ -7,11 +7,15 @@
   "packageManager": "npm@11.16.0",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node scripts/test.mjs",
+    "test:markdown": "node scripts/test.mjs markdown",
     "test:integration": "vitest run -c vitest.integration.config.ts",
     "check:hermes": "node scripts/check-hermes.mjs && node scripts/check-hermes.mjs --built",
+    "check:privacy": "node scripts/check-privacy.mjs --tree",
+    "hooks:install": "node scripts/install-git-hooks.mjs",
     "build:client": "node scripts/build-client.mjs",
-    "prepare:math": "node server/math/prepare-wasm.mjs && node server/math/prepare-engine.mjs"
+    "prepare:math": "node server/math/prepare-wasm.mjs && node server/math/prepare-engine.mjs",
+    "test:local": "node scripts/test.mjs"
   },
   "dependencies": {
     "@mathjax/mathjax-newcm-font": "4.1.3",
@@ -33,9 +37,12 @@
     "@types/node": "^22.15.3",
     "@types/react": "~19.2.0",
     "@types/react-test-renderer": "19.1.0",
+    "playwright-core": "1.65.1",
     "react": "19.2.3",
     "react-native": "0.86.3",
     "react-test-renderer": "19.2.3",
+    "tm-grammars": "^1.32.22",
+    "tm-themes": "^1.12.12",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7",
     "yoga-layout": "3.2.1",

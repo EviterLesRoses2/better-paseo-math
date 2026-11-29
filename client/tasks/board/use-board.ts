@@ -1,3 +1,4 @@
+import { useHomeDirectory } from "../../state/home-directory";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { usePaseo, useSettings } from "@getpaseo/plugin/client";
@@ -223,6 +224,7 @@ export function useBoard(
   handlers: RefObject<BoardLayoutHandlers | null>,
   compact: boolean,
 ): BoardController {
+  const home = useHomeDirectory();
   const hostId = props.host.id;
   const language = useTasksLanguage();
   const strings = BOARD_STRINGS[language];
@@ -394,7 +396,7 @@ export function useBoard(
   const firstPrompts = useSearchFirstPrompts(paseo, unfiltered, filters.query, !searchCancelled && !fullConversationSearch);
   const conversations = useSearchConversations(paseo, unfiltered, fullConversationSearch ? filters.query : "", !searchCancelled);
   const search = fullConversationSearch ? conversations : firstPrompts;
-  const filtered = useMemo(() => filterLanes(unfiltered, filters, search.messages), [unfiltered, filters, search.messages]);
+  const filtered = useMemo(() => filterLanes(unfiltered, filters, search.messages, home), [unfiltered, filters, search.messages, home]);
   // The order is taken when the sort or the cards change, never on a clock
   // tick, so a duration sort does not reshuffle every second.
   const sort = params.sort;
@@ -409,8 +411,8 @@ export function useBoard(
   const hidden = useMemo(() => keepSameCounts(hiddenRef.current, hiddenCounts(unfiltered, filtered)), [unfiltered, filtered]);
   hiddenRef.current = hidden;
   const hiddenSubtasks = useMemo(
-    () => (filters.hideSubtasks ? hiddenSubtaskCount(unfiltered, filtered, filters, search.messages) : 0),
-    [unfiltered, filtered, filters, search.messages],
+    () => (filters.hideSubtasks ? hiddenSubtaskCount(unfiltered, filtered, filters, search.messages, home) : 0),
+    [unfiltered, filtered, filters, search.messages, home],
   );
   const total = laneOrder.reduce((sum, id) => sum + lanes[id].cards.length, 0);
   // Switching the archived lane rearranges the lanes as a filter does, twice when it turns on: at once, and when the list with archived agents lands.
@@ -483,8 +485,19 @@ export function useBoard(
   }, [unfiltered]);
   const subagentCardsRef = useRef(subagentCards);
   subagentCardsRef.current = subagentCards;
+  // Details use the same displayed rows as an archived parent on the board.
+  const historicalParents = useMemo(() => {
+    const out = new Map<string, TaskCard>();
+    for (const card of filtered.archived.cards) {
+      const original = tasks.byId.get(card.id);
+      if (original && card.children.length > original.children.length) out.set(card.id, card);
+    }
+    return out;
+  }, [filtered.archived.cards, tasks.byId]);
+  const historicalParentsRef = useRef(historicalParents);
+  historicalParentsRef.current = historicalParents;
   // Stable, reading the refs, so a lane's memo does not draw it again for it.
-  const cardById = useCallback((id: string) => byIdRef.current.get(id) ?? subagentCardsRef.current.get(id), []);
+  const cardById = useCallback((id: string) => historicalParentsRef.current.get(id) ?? byIdRef.current.get(id) ?? subagentCardsRef.current.get(id), []);
   const toastMessage = useCallback((message: string) => latest.current.toast.show(message), []);
   const open = useCallback((id: string) => {
     // A provider subagent has no tab: its card opens its parent's, where Paseo lists it.
@@ -540,7 +553,7 @@ export function useBoard(
       // A file the plugin keeps: not gated on the daemon, and not a blocked write.
       onUnread: (card) => latest.current.unread.press(card),
       onUnarchive: unarchiveAvailable ? (agentId) => write(agentId, "unarchive", () => latest.current.unarchive.press(agentId)) : undefined,
-      onArchive: (agentId) => write(agentId, "archive", () => latest.current.archive.press(agentId)),
+      onArchive: (agentId, scope) => write(agentId, "archive", () => latest.current.archive.press(agentId, scope)),
       onPermission: (card, button) => {
         if (button.kind === "question") {
           const current = cardById(card.id);
@@ -644,10 +657,10 @@ const PENDING_LANES: readonly LaneId[] = ["needs_input", "running", "review"];
  * with subtasks shown, less what shows. The gap between the sidebar's
  * numbers and the lanes' while the switch is off.
  */
-export function hiddenSubtaskCount(all: Record<LaneId, LaneModel>, shown: Record<LaneId, LaneModel>, filters: BoardFilters, firstMessages?: ReadonlyMap<string, string>): number {
+export function hiddenSubtaskCount(all: Record<LaneId, LaneModel>, shown: Record<LaneId, LaneModel>, filters: BoardFilters, firstMessages?: ReadonlyMap<string, string>, home?: string): number {
   const pending = {} as Record<LaneId, LaneModel>;
   for (const id of LANE_ORDER) pending[id] = PENDING_LANES.includes(id) ? all[id] : { ...all[id], cards: [] };
-  const withSubtasks = filterLanes(pending, { ...filters, hideSubtasks: false }, firstMessages);
+  const withSubtasks = filterLanes(pending, { ...filters, hideSubtasks: false }, firstMessages, home);
   return PENDING_LANES.reduce((sum, id) => sum + Math.max(0, withSubtasks[id].cards.length - shown[id].cards.length), 0);
 }
 
@@ -683,7 +696,16 @@ export function holdRevealingTitles(last: Record<LaneId, LaneModel>, next: Recor
     if (held.length === 0) continue;
     const ids = new Set(held.map((card) => card.id));
     const cards = next[lane].cards.filter((card) => !ids.has(card.id));
-    for (const card of held) cards.splice(Math.min(last[lane].cards.indexOf(card), cards.length), 0, card);
+    for (const card of held) {
+      const updated = current.get(card.id)!;
+      // Keep the old row identity and sort keys through a rename-only update.
+      // Update autoReadTimeline, closed, status, and availability for reads and operation guards.
+      // Other same-lane fields can lag until the reveal ends.
+      const pinned = card.autoReadTimeline === updated.autoReadTimeline && card.closed === updated.closed &&
+        card.status === updated.status && card.availability === updated.availability
+        ? card : { ...card, autoReadTimeline: updated.autoReadTimeline, closed: updated.closed, status: updated.status, availability: updated.availability };
+      cards.splice(Math.min(last[lane].cards.indexOf(card), cards.length), 0, pinned);
+    }
     out = { ...out, [lane]: { ...next[lane], cards } };
   }
   return out;
