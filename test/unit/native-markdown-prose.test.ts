@@ -285,6 +285,39 @@ describe("iOS Markdown prose", () => {
     expect(renderer.root.findAll((node) => String(node.type) === "Text")[0]!.props).toBe(first);
     await act(async () => renderer.unmount());
   });
+  it("falls back to ProseText on iOS when CJK-friendly bold would break md4c flanking", async () => {
+    os.__rnMockOS = "ios";
+    const renderer = await render("讨论的是**“大语言模型”**。");
+    expect(native(renderer)).toHaveLength(0);
+    const boldSpans = renderer.root.findAll(
+      (node) => String(node.type) === "RNUITextViewChild" && node.props.style?.fontWeight === "semibold" && node.props.text === "“大语言模型”",
+    );
+    expect(boldSpans).toHaveLength(1);
+    await act(async () => renderer.unmount());
+  });
+  it("falls back to ProseText on iOS when intraword italic would break md4c underscores", async () => {
+    os.__rnMockOS = "ios";
+    const renderer = await render("中文*斜体*中文");
+    expect(native(renderer)).toHaveLength(0);
+    const italicSpans = renderer.root.findAll(
+      (node) => String(node.type) === "RNUITextViewChild" && node.props.style?.fontStyle === "italic" && node.props.text === "斜体",
+    );
+    expect(italicSpans).toHaveLength(1);
+    await act(async () => renderer.unmount());
+  });
+  it("keeps standard iOS prose on EnrichedMarkdownText while falling back for conflicting CJK blocks", async () => {
+    os.__rnMockOS = "ios";
+    const standard = await render("See **bold** and *italic*.");
+    expect(native(standard)).toHaveLength(1);
+    await act(async () => standard.unmount());
+
+    const list = await render("- 讨论的是**“A”**和**“B”**。");
+    expect(native(list)).toHaveLength(0);
+    expect(
+      list.root.findAll((node) => String(node.type) === "RNUITextViewChild" && node.props.style?.fontWeight === "semibold").length,
+    ).toBe(2);
+    await act(async () => list.unmount());
+  });
 });
 
 

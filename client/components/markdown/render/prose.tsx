@@ -12,7 +12,7 @@ import type { RenderContext } from "./context";
 import { MARKER_GAP, MOBILE_BULLET_GAP } from "./styles";
 import { BlockSelectionContext } from "./block-selection";
 import { renderInline } from "./inline";
-import { escapeProse, hasCodexInline, nativeBlockSource, nativeProseSource, type NativeProseSource } from "./native-prose-source";
+import { escapeProse, hasCodexInline, hasNativeEmphasisConflict, nativeBlockSource, nativeProseSource, type NativeProseSource } from "./native-prose-source";
 import { resolveLocalLink } from "./local-path";
 import { hasInlineMath } from "../inline-math-token";
 import { useFilePreview } from "../../../details/file-preview";
@@ -41,7 +41,7 @@ interface Props extends TextProps {
 export function MarkdownProse({ context, tokens, text, prefix, bold, style, ...rest }: Props) {
   const selection = useContext(BlockSelectionContext);
   const inlineAttachments = Boolean(context.displayMath && hasInlineMath(tokens));
-  if (Platform.OS !== "ios" || context.plainProse || inlineAttachments || (tokens && hasCodexInline(tokens))) {
+  if (Platform.OS !== "ios" || context.plainProse || inlineAttachments || (tokens && (hasCodexInline(tokens) || hasNativeEmphasisConflict(tokens)))) {
     const inlineContext = inlineAttachments ? { ...context, mathFontSize: StyleSheet.flatten(style)?.fontSize } : context;
     const body = text === undefined ? renderInline(tokens, inlineContext, "p", bold) : context.renderText ? context.renderText(text) : text;
     // A selected block (iOS while streaming, Android) gives up native selection

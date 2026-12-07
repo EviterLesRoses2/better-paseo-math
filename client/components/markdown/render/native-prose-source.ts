@@ -126,8 +126,149 @@ export function hasCodexInline(tokens: readonly Token[]): boolean {
   return tokens.some((token) => token.type === "codex" || ("tokens" in token && token.tokens && hasCodexInline(token.tokens)));
 }
 
+const SPACE_RE = /\s/u;
+const PUNCT_RE = /[\p{P}\p{S}]/u;
+const SPACE_OR_PUNCT_RE = /[\s\p{P}\p{S}]/u;
+
+function firstCodePoint(text: string): string {
+  if (!text) return "";
+  const cp = text.codePointAt(0);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+function trailingCodePoint(text: string): string {
+  if (!text) return "";
+  const last = text.charCodeAt(text.length - 1);
+  if (last >= 0xdc00 && last <= 0xdfff && text.length >= 2) {
+    const high = text.charCodeAt(text.length - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(-2);
+  }
+  return text.charAt(text.length - 1);
+}
+
+function hasDelimiterConflict(
+  before: string,
+  innerFirst: string,
+  innerLast: string,
+  after: string,
+  requirePunctOrSpaceAround: boolean,
+): boolean {
+  if (!innerFirst || !innerLast) return false;
+  if (SPACE_RE.test(innerFirst) || SPACE_RE.test(innerLast)) return true;
+  if (requirePunctOrSpaceAround) {
+    return (before !== "" && !SPACE_OR_PUNCT_RE.test(before)) || (after !== "" && !SPACE_OR_PUNCT_RE.test(after));
+  }
+  return (
+    (PUNCT_RE.test(innerFirst) && before !== "" && !SPACE_OR_PUNCT_RE.test(before)) ||
+    (PUNCT_RE.test(innerLast) && after !== "" && !SPACE_OR_PUNCT_RE.test(after))
+  );
+}
+
+function previewInlineToken(token: Token, bold: boolean): string {
+  switch (token.type) {
+    case "text":
+      return token.tokens
+        ? token.tokens.map((child) => previewInlineToken(child, bold)).join("")
+        : escapeProse(softBreaks(decodeEntities(token.text)));
+    case "escape":
+      return escapeProse(token.text);
+    case "br":
+      return "\n";
+    case "html":
+      return isInlineHtmlLineBreak(token) ? "\n" : escapeProse(token.raw);
+    case "codespan":
+      return code(token.text);
+    case "strong": {
+      const inner = (token.tokens ?? []).map((child) => previewInlineToken(child, true)).join("");
+      return bold ? inner : `**${inner}**`;
+    }
+    case "em":
+      return `_${(token.tokens ?? []).map((child) => previewInlineToken(child, bold)).join("")}_`;
+    case "del":
+      return `~~${(token.tokens ?? []).map((child) => previewInlineToken(child, bold)).join("")}~~`;
+    case "link": {
+      const inner = (token.tokens ?? []).map((child) => previewInlineToken(child, true)).join("");
+      return `[${bold ? inner : `**${inner}**`}](bc-prose://0)`;
+    }
+    case "image": {
+      const label = escapeProse(token.text || token.href);
+      if (token.href === INCOMPLETE_IMAGE_PLACEHOLDER) return label;
+      return `[${bold ? label : `**${label}**`}](bc-prose://0)`;
+    }
+    default:
+      return escapeProse((token as Tokens.Generic).raw ?? "");
+  }
+}
+
+function hasInlineConflict(
+  runs: readonly Token[] | undefined,
+  bold: boolean,
+  outerBefore: string,
+  outerAfter: string,
+): boolean {
+  if (!runs || runs.length === 0) return false;
+  const previews = runs.map((token) => previewInlineToken(token, bold));
+  for (let index = 0; index < runs.length; index++) {
+    const token = runs[index]!;
+    let before = outerBefore;
+    for (let prev = index - 1; prev >= 0; prev--) {
+      const ch = trailingCodePoint(previews[prev]!);
+      if (ch) { before = ch; break; }
+    }
+    let after = outerAfter;
+    for (let next = index + 1; next < runs.length; next++) {
+      const ch = firstCodePoint(previews[next]!);
+      if (ch) { after = ch; break; }
+    }
+    switch (token.type) {
+      case "paragraph":
+        if (hasInlineConflict((token as Tokens.Paragraph).tokens, bold, "", "")) return true;
+        break;
+      case "list":
+        for (const item of (token as Tokens.List).items) {
+          if (hasInlineConflict(item.tokens, bold, "", "")) return true;
+        }
+        break;
+      case "text":
+        if (token.tokens && hasInlineConflict(token.tokens, bold, before, after)) return true;
+        break;
+      case "strong": {
+        if (bold) {
+          if (hasInlineConflict(token.tokens, true, before, after)) return true;
+        } else {
+          const inner = (token.tokens ?? []).map((child) => previewInlineToken(child, true)).join("");
+          if (hasDelimiterConflict(before, firstCodePoint(inner), trailingCodePoint(inner), after, false)) return true;
+          if (hasInlineConflict(token.tokens, true, "*", "*")) return true;
+        }
+        break;
+      }
+      case "em": {
+        const inner = (token.tokens ?? []).map((child) => previewInlineToken(child, bold)).join("");
+        if (hasDelimiterConflict(before, firstCodePoint(inner), trailingCodePoint(inner), after, true)) return true;
+        if (hasInlineConflict(token.tokens, bold, "_", "_")) return true;
+        break;
+      }
+      case "del": {
+        const inner = (token.tokens ?? []).map((child) => previewInlineToken(child, bold)).join("");
+        if (hasDelimiterConflict(before, firstCodePoint(inner), trailingCodePoint(inner), after, false)) return true;
+        if (hasInlineConflict(token.tokens, bold, "~", "~")) return true;
+        break;
+      }
+      case "link":
+        if (hasInlineConflict(token.tokens, true, "*", "*")) return true;
+        break;
+    }
+  }
+  return false;
+}
+
+/** Whether re-serialized emphasis/strikethrough would break under strict CommonMark (md4c on iOS). */
+export function hasNativeEmphasisConflict(tokens: readonly Token[] | undefined): boolean {
+  return hasInlineConflict(tokens, false, "", "");
+}
+
 export function nativeParagraphs(tokens: readonly Token[]): boolean {
-  return !hasCodexInline(tokens) && tokens.some((token) => token.type === "paragraph" || token.type === "text") && tokens.every((token) =>
+  return !hasCodexInline(tokens) && !hasNativeEmphasisConflict(tokens) && tokens.some((token) => token.type === "paragraph" || token.type === "text") && tokens.every((token) =>
     token.type === "space" || ((token.type === "paragraph" || token.type === "text") &&
       !hasInlineMath(token.tokens) &&
       !token.tokens?.some((run) => run.type === "image" && localImagePath(run.href) !== null)));

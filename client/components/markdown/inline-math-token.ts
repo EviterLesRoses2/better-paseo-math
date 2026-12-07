@@ -89,3 +89,31 @@ export function protectMathTablePipes(line: string, columns?: number): string {
 export function hasInlineMath(tokens: readonly Token[] | undefined): boolean {
   return tokens?.some(token => token.type === "mathInline" || hasInlineMath((token as Tokens.Generic).tokens)) ?? false;
 }
+
+/** Mask inline math spans for marked's emphasis pass so `*` or `~` inside formulas cannot split outer formatting. */
+export function maskInlineMath(origSrc: string, maskedSrc: string): string {
+  if (origSrc.length !== maskedSrc.length || (!origSrc.includes("$") && !origSrc.includes("\\("))) {
+    return maskedSrc;
+  }
+  const candidates = /\$+|\\\(/g;
+  let out = maskedSrc;
+  let cursor = 0;
+  for (const candidate of origSrc.matchAll(candidates)) {
+    const at = candidate.index;
+    if (at < cursor) continue;
+    const marker = candidate[0];
+    if (marker !== "$" && marker !== "\\(") continue;
+    if (isEscaped(origSrc, at)) continue;
+    if (marker === "$" ? maskedSrc[at] !== "$" : maskedSrc[at] !== "+" || maskedSrc[at + 1] !== "+") continue;
+    const math = readInlineMath(origSrc.slice(at));
+    if (!math) continue;
+    const end = at + math.raw.length;
+    const closerOk = marker === "$"
+      ? maskedSrc[end - 1] === "$"
+      : maskedSrc[end - 2] === "+" && maskedSrc[end - 1] === "+";
+    if (!closerOk) continue;
+    out = out.slice(0, at) + "+" + "a".repeat(math.raw.length - 2) + "+" + out.slice(end);
+    cursor = end;
+  }
+  return out;
+}

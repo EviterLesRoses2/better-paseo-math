@@ -9,8 +9,9 @@
 import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../../vendor/marked";
 import { perfCount, perfOn } from "../../debug/perf";
 import { insightStart, insightTokenizer } from "./insight";
-import { inlineMathStart, inlineMathTokenizer, protectMathTablePipes } from "./inline-math-token";
+import { inlineMathStart, inlineMathTokenizer, maskInlineMath, protectMathTablePipes } from "./inline-math-token";
 import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
+import { wrapCjkEmphasis } from "./cjk-emphasis";
 
 /**
  * Display math stays together while streaming, including before the closing
@@ -105,9 +106,13 @@ const LITERAL_OPTIONS: MarkedOptions = withTokenizerOverrides({
   },
 });
 
-function withTokenizerOverrides(options: MarkedOptions): MarkedOptions {
+const inlineSourceStack = new WeakMap<object, string[]>();
+
+function withTokenizerOverrides(options: MarkedOptions, maskMath = false): MarkedOptions {
+  // Clone without sharing an existing tokenizer so each preset wraps its own once.
+  const preset: MarkedOptions = { ...options, tokenizer: undefined };
   // Marked initializes its default tokenizer on the options on construction.
-  const tokenizer = new Lexer(options).options.tokenizer!;
+  const tokenizer = new Lexer(preset).options.tokenizer!;
   const markedHtml = tokenizer.html;
   tokenizer.html = function (src) {
     const token = markedHtml.call(this, src);
@@ -135,7 +140,17 @@ function withTokenizerOverrides(options: MarkedOptions): MarkedOptions {
     }
     return markedTable.call(this, src);
   };
-  return options;
+  wrapCjkEmphasis(tokenizer);
+  if (maskMath) {
+    preset.hooks = {
+      emStrongMask(this: { lexer: object }, maskedSrc: string): string {
+        const stack = inlineSourceStack.get(this.lexer);
+        const orig = stack && stack.length > 0 ? stack[stack.length - 1] : undefined;
+        return orig === undefined ? maskedSrc : maskInlineMath(orig, maskedSrc);
+      },
+    } as unknown as MarkedOptions["hooks"];
+  }
+  return preset;
 }
 
 const MATH_LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
@@ -145,7 +160,7 @@ const MATH_LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
     inline: [inlineMathTokenizer, bareUrlTokenizer as never, codexInlineTokenizer as never],
     startInline: [inlineMathStart, codexInlineStart],
   },
-});
+}, true);
 
 const LITERAL_MATH_LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
   ...LITERAL_OPTIONS,
@@ -154,7 +169,7 @@ const LITERAL_MATH_LEXER_OPTIONS: MarkedOptions = withTokenizerOverrides({
     inline: [inlineMathTokenizer, bareUrlTokenizer as never],
     startInline: [inlineMathStart],
   },
-});
+}, true);
 
 /** Block-level tokens only: what the splitter needs, without inline work. */
 export function lexBlockTokens(markdown: string, codex = true): Token[] {
@@ -164,11 +179,18 @@ export function lexBlockTokens(markdown: string, codex = true): Token[] {
 function lexWithInline(raw: string, options: MarkedOptions): Token[] {
   const lexer = new Lexer(options);
   const markedInline = lexer.inlineTokens;
+  const stack: string[] = [];
+  inlineSourceStack.set(lexer, stack);
   lexer.inlineTokens = function (src, tokens) {
     // Marked passes a token array for queued runs, including each table cell.
     // An unclosed raw tag in one run must not affect the next run.
     if (tokens !== undefined) this.state.inRawBlock = false;
-    return markedInline.call(this, src, tokens);
+    stack.push(src);
+    try {
+      return markedInline.call(this, src, tokens);
+    } finally {
+      stack.pop();
+    }
   };
   return lexer.lex(raw);
 }
