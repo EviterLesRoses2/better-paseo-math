@@ -187,30 +187,55 @@ describe("preferences read while the plugin loads", () => {
     expect(plugin.registrations.every((entry) => entry.removed)).toBe(true);
   });
 
-  it("preserves the native prompt whenever attachments may be present", async () => {
+  it("transforms user messages across Paseo versions while preserving attachments", async () => {
     const { contribute, preferences } = await load();
     const plugin = fakeClient(() => Promise.resolve({ status: "ready", revision: "r1", values: {} }));
     const cleanup = contribute(plugin.client as never);
     await flush();
     const transform = plugin.active("omp-enhanced-user-message")[0]!.transform;
 
-    // Paseo 0.17.4 sends these same fields for plain text and text with a local image.
+    // Paseo 0.17.4–0.20.x omits `images` and `attachments` from the transformer payload;
+    // daemon-stored images are resolved later via `conversation.prompt_images`.
     expect(transform({
       ...prompt,
       item: { ...prompt.item, text: "Can you see this image?", clientMessageId: "c1" },
-    })).toBeUndefined();
-    expect(transform({ ...prompt, item: { ...prompt.item, text: "" } })).toBeUndefined();
-    expect(transform({ ...prompt, item: { ...prompt.item, images: [] } })).toBeUndefined();
-    expect(transform({ ...prompt, item: { ...prompt.item, attachments: [] } })).toBeUndefined();
+    })).toEqual({
+      items: [{
+        type: "plugin",
+        kind: "omp-user-message",
+        version: 1,
+        data: { text: "Can you see this image?", messageId: "m1", clientMessageId: "c1" },
+      }],
+    });
+    expect(transform({ ...prompt, item: { ...prompt.item, text: "" } })).toEqual({
+      items: [{
+        type: "plugin",
+        kind: "omp-user-message",
+        version: 1,
+        data: { text: "", messageId: "m1" },
+      }],
+    });
     expect(transform({
       ...prompt,
-      item: { ...textOnlyPrompt.item, images: [{ id: "image-1", mimeType: "image/png" }] },
+      item: { ...prompt.item, images: ["data:image/png;base64,AAAA"] },
+    })).toEqual({
+      items: [{
+        type: "plugin",
+        kind: "omp-user-message",
+        version: 1,
+        data: { text: "Hi", images: ["data:image/png;base64,AAAA"], messageId: "m1" },
+      }],
+    });
+    // Non-inline image without message ids stays native so nothing is lost.
+    expect(transform({
+      ...prompt,
+      item: { type: "user_message", text: "Pic", images: [{ id: "image-1", mimeType: "image/png" }] },
     })).toBeUndefined();
+    // Explicit non-empty attachments stay on the native row.
     expect(transform({
       ...prompt,
       item: { ...textOnlyPrompt.item, attachments: [{ type: "file", name: "notes.txt" }] },
     })).toBeUndefined();
-    expect(transform({ ...prompt, item: { ...textOnlyPrompt.item, attachments: null } })).toBeUndefined();
 
     expect(transform(textOnlyPrompt)).toEqual({ items: [{
       type: "plugin", kind: "omp-user-message", version: 1, data: { text: "Hi", messageId: "m1" },

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  conversationCapabilitiesRpc, conversationForkRpc, conversationLatestNodeRpc, conversationRewindEditRpc, forkOriginSchema,
+  conversationCapabilitiesRpc, conversationForkRpc, conversationLatestNodeRpc, conversationPromptImagesRpc,
+  conversationRewindEditRpc, forkOriginSchema,
   type ConversationForkInput, type ConversationForkResult, type ConversationNode,
   type ConversationRewindEditInput, type ConversationRewindEditResult, type ForkOrigin,
+  type PromptImage, type PromptImagesEntry,
 } from "../shared/conversation-actions-rpc";
 import type { PaseoAgentRefetchResult, PaseoAgentTimelineHandle, PaseoApi } from "./paseo-types";
 import { connectHostDaemon, type HostDaemon } from "./tasks/provider-subagents";
@@ -212,18 +214,35 @@ export function forkOrigin(source: Pick<Agent, "id" | "title">, node: Conversati
 }
 
 async function createAgent(paseo: PaseoApi, source: Agent, title: string | null, systemPrompt?: string) {
+  const hasOptions = Boolean(source.options && Object.keys(source.options).length > 0);
   const options = {
     title, background: false,
     config: {
       provider: source.model ? `${source.provider}/${source.model}` : source.provider,
       ...(source.currentModeId ? { modeId: source.currentModeId } : {}),
       ...(source.thinkingOptionId ? { thinkingOptionId: source.thinkingOptionId } : {}),
-      ...(source.options ? { options: source.options } : {}),
+      ...(hasOptions ? { options: source.options } : {}),
       ...(systemPrompt ? { systemPrompt } : {}),
     },
   };
   return source.workspaceId ? paseo.workspaces.ref(source.workspaceId).agents.create(options)
     : paseo.agents.create({ ...options, cwd: source.cwd });
+}
+
+function extractPromptImages(raw: unknown): PromptImage[] {
+  if (!Array.isArray(raw)) return [];
+  const images: PromptImage[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const path = typeof record.path === "string" ? record.path.trim() : "";
+    if (!path) continue;
+    const id = typeof record.id === "string" && record.id.trim() ? record.id : path;
+    const fileName = typeof record.fileName === "string" && record.fileName.trim() ? record.fileName : undefined;
+    const mimeType = typeof record.mimeType === "string" && record.mimeType.trim() ? record.mimeType : undefined;
+    images.push({ id, path, ...(fileName ? { fileName } : {}), ...(mimeType ? { mimeType } : {}) });
+  }
+  return images;
 }
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -265,6 +284,27 @@ export function createConversationActions(openDaemon: Connect = connect) {
       };
     },
     latestNode: (paseo: PaseoApi, id: string, kind?: ConversationNode["nodeKind"]) => latestNode(paseo.agents.ref(id).timeline, kind),
+    async promptImages(paseo: PaseoApi, agentId: string): Promise<PromptImagesEntry[]> {
+      const original = paseo.agents.ref(agentId);
+      const source = (await original.refresh())?.agent;
+      if (!source) return [];
+      const { entries } = await readTimeline(original.timeline);
+      const prompts: PromptImagesEntry[] = [];
+      for (const entry of entries) {
+        const { item } = entry;
+        if (item.type !== "user_message") continue;
+        const images = extractPromptImages((item as { images?: unknown }).images);
+        if (!images.length) continue;
+        const timestampMs = Date.parse(entry.timestamp);
+        prompts.push({
+          ...(item.messageId ? { messageId: item.messageId } : {}),
+          ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+          ...(Number.isFinite(timestampMs) ? { timestampMs } : {}),
+          images,
+        });
+      }
+      return prompts;
+    },
     async rewindEdit(paseo: PaseoApi, input: ConversationRewindEditInput): Promise<ConversationRewindEditResult> {
       const failed = (error: string): ConversationRewindEditResult => ({ ok: false, strategy: "failed", error });
       if ((input.action === "files") !== (input.rewindMode === "files")) return failed("Select a matching rewind action and mode.");
@@ -387,6 +427,7 @@ export function registerConversationActions(server: PluginServerContext) {
   const actions = createConversationActions();
   server.handle(conversationCapabilitiesRpc, ({ agentId }, { paseo }) => actions.capabilities(paseo, agentId));
   server.handle(conversationLatestNodeRpc, async ({ agentId, nodeKind }, { paseo }) => ({ node: await actions.latestNode(paseo, agentId, nodeKind) }));
+  server.handle(conversationPromptImagesRpc, async ({ agentId }, { paseo }) => ({ prompts: await actions.promptImages(paseo, agentId) }));
   server.handle(conversationRewindEditRpc, (input, { paseo }) => actions.rewindEdit(paseo, input));
   server.handle(conversationForkRpc, (input, { paseo }) => actions.fork(paseo, input));
 }

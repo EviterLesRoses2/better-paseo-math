@@ -74,6 +74,28 @@ export const conversationLatestNodeRpc = defineRpc({
   output: z.object({ node: conversationNodeSchema.nullable() }),
 });
 
+export const promptImageSchema = z.object({
+  id: z.string(),
+  fileName: z.string().optional(),
+  mimeType: z.string().optional(),
+  path: z.string(),
+});
+export type PromptImage = z.infer<typeof promptImageSchema>;
+
+export const promptImagesEntrySchema = z.object({
+  messageId: z.string().optional(),
+  clientMessageId: z.string().optional(),
+  timestampMs: z.number().optional(),
+  images: z.array(promptImageSchema),
+});
+export type PromptImagesEntry = z.infer<typeof promptImagesEntrySchema>;
+
+export const conversationPromptImagesRpc = defineRpc({
+  name: "conversation.prompt_images",
+  input: agentInput,
+  output: z.object({ prompts: z.array(promptImagesEntrySchema) }),
+});
+
 export const forkOriginSchema = z.object({
   sourceAgentId: z.string(),
   sourceTitle: z.string(),

@@ -27,6 +27,7 @@ import { forkOriginSchema } from "./shared/conversation-actions-rpc";
 import { ForkOriginCard } from "./client/components/fork-origin-card";
 import { installComposerBridge } from "./client/state/composer-bridge";
 import { contributeConversationCommands } from "./client/conversation-commands";
+import { contributeWorkspaceNotes } from "./client/workspace-notes";
 import { contributeTasks } from "./client/tasks/contribute";
 import {
   LiveToolCallRenderer,
@@ -41,6 +42,29 @@ type JsonValue = boolean | null | number | string | JsonValue[] | { [key: string
 
 function toJsonValue(value: unknown): JsonValue {
   return value as JsonValue;
+}
+
+const PROMPT_IMAGE_URI = /^(?:data:image\/|blob:|file:\/\/)/i;
+const PROMPT_IMAGE_URL = /^https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\?\S*)?$/i;
+
+function inlinePromptImageUri(entry: unknown): string | null {
+  if (typeof entry === "string") {
+    return PROMPT_IMAGE_URI.test(entry) || PROMPT_IMAGE_URL.test(entry) ? entry : null;
+  }
+  if (!entry || typeof entry !== "object") return null;
+  const record = entry as Record<string, unknown>;
+  if (typeof record.uri === "string" && (PROMPT_IMAGE_URI.test(record.uri) || PROMPT_IMAGE_URL.test(record.uri))) {
+    return record.uri;
+  }
+  if (typeof record.url === "string" && (PROMPT_IMAGE_URI.test(record.url) || PROMPT_IMAGE_URL.test(record.url))) {
+    return record.url;
+  }
+  const mime = record.mimeType ?? record.mediaType ?? record.type;
+  const data = record.data ?? record.base64;
+  if (typeof mime === "string" && mime.startsWith("image/") && typeof data === "string" && data.length > 0) {
+    return data.startsWith("data:") ? data : `data:${mime};base64,${data}`;
+  }
+  return null;
 }
 
 export default function contribute(client: PluginClientContext) {
@@ -204,18 +228,29 @@ export default function contribute(client: PluginClientContext) {
       transform({ item }) {
         if (item.type !== "user_message") return undefined;
         if (!getEnhancerPreferences().enhancedUserBubble) return undefined;
-        // Paseo 0.17.4 projects prompts with and without local attachments to
-        // the same SDK item. Require explicit empty lists before replacing the
-        // native row, which owns attachment previews and the image lightbox.
+        // Paseo 0.17.4+ strips `images` and `attachments` from the plugin
+        // transformer payload. If a host sends non-empty non-image attachments,
+        // keep the native row; if it sends inline image URIs, carry them over.
+        // Prompts whose images live only in daemon history are resolved by
+        // `LiveUserMessageRenderer` via `conversation.prompt_images` + `file.image`.
         const { images, attachments } = item as typeof item & {
           images?: unknown;
           attachments?: unknown;
         };
-        if (
-          !Array.isArray(images) || images.length > 0 ||
-          !Array.isArray(attachments) || attachments.length > 0
-        ) {
+        if (Array.isArray(attachments) && attachments.length > 0) {
           return undefined;
+        }
+        const inlineUris: string[] = [];
+        if (Array.isArray(images) && images.length > 0) {
+          let hasUnrenderable = false;
+          for (const entry of images) {
+            const uri = inlinePromptImageUri(entry);
+            if (uri) inlineUris.push(uri);
+            else hasUnrenderable = true;
+          }
+          if (hasUnrenderable && !item.messageId && !item.clientMessageId) {
+            return undefined;
+          }
         }
         // Both message ids ride along so the renderer can mark the card with
         // the id the chat outline scrolls to (see `prompt-anchor.ts`).
@@ -228,6 +263,7 @@ export default function contribute(client: PluginClientContext) {
               version: 1,
               data: toJsonValue({
                 text: item.text,
+                ...(inlineUris.length > 0 ? { images: inlineUris } : {}),
                 ...(item.messageId ? { messageId: item.messageId } : {}),
                 ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
               }),
@@ -333,6 +369,7 @@ export default function contribute(client: PluginClientContext) {
   // its options are the Tasks half of the settings page (docs/tasks-board.md).
   const removeTasks = contributeTasks(client);
   const removeSidechat = contributeSidechat(client);
+  const removeWorkspaceNotes = contributeWorkspaceNotes(client);
 
   // Bench builds send this load's timing marks to the daemon machine.
   const stopLoadTrace = scheduleLoadTraceDump(client);
@@ -342,6 +379,7 @@ export default function contribute(client: PluginClientContext) {
     stopLoadTrace();
     stopPreferenceRead();
     stopPreferenceWatch();
+    removeWorkspaceNotes();
     removeSidechat();
     removeTasks();
     removeConversationCommands();

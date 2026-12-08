@@ -32,6 +32,7 @@ import { buildEngine, type HighlightEngine, type Highlighter } from "./server/hi
 import { MARK_BITMAPS } from "./server/mark-bitmaps";
 import { writePerfDump } from "./server/perf-dump";
 import { registerConversationActions } from "./server/conversation-actions";
+import { registerWorkspaceNotes } from "./server/workspace-notes";
 import { registerTasksServer } from "./server/tasks/register";
 import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
@@ -490,6 +491,7 @@ export default function contribute(server: PluginServerContext) {
   // The Tasks board's settings and its stop RPCs.
   registerTasksServer(server);
   registerConversationActions(server);
+  registerWorkspaceNotes(server);
   // Timeline translation RPCs and settings.
   registerTimelineTranslation(server);
   // Each turn's token usage, kept on disk for the turn details.
