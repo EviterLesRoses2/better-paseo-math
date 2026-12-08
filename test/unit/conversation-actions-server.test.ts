@@ -227,3 +227,93 @@ describe("forking a conversation", () => {
     expect(data.transcriptExcerpt).not.toContain("\ufffd");
   });
 });
+
+describe("antigravity fallback and prompt images", () => {
+  it("falls back to branch_replace for antigravity without forwarding empty options", async () => {
+    const antigravitySource = {
+      id: "ag-source",
+      provider: "antigravity",
+      workspaceId: "workspace",
+      cwd: "/work",
+      model: "gemini-pro-orchestrator-neon",
+      title: "Antigravity chat",
+      status: "idle",
+      currentModeId: "full-access",
+      thinkingOptionId: null,
+      options: {},
+      capabilities: { supportsRewindConversation: false, supportsRewindFiles: false, supportsRewindBoth: false },
+      activeTurn: null,
+      pendingPermissions: [],
+      archivedAt: null,
+    };
+    const original = {
+      id: "ag-source",
+      refresh: vi.fn(async () => ({ agent: antigravitySource })),
+      send: vi.fn(async () => {}),
+      archive: vi.fn(async () => {}),
+      timeline: { refetch: vi.fn(async () => page(entries)) },
+    };
+    const fresh = { id: "ag-new", send: vi.fn(async () => {}), timeline: { append: vi.fn(async () => {}) } };
+    const create = vi.fn(async () => fresh);
+    const paseo = {
+      agents: { ref: vi.fn(() => original) },
+      workspaces: { ref: vi.fn(() => ({ agents: { create } })) },
+    } as unknown as PaseoApi;
+    const daemon = { close: vi.fn(async () => {}) };
+    const actions = createConversationActions(async () => daemon);
+
+    await expect(actions.rewindEdit(paseo, { ...edit, agentId: "ag-source" })).resolves.toEqual({
+      ok: true,
+      strategy: "branch_replace",
+      targetAgentId: "ag-new",
+      archivedOldAgent: true,
+    });
+    expect(create).toHaveBeenCalledWith({
+      title: "Antigravity chat",
+      background: false,
+      config: {
+        provider: "antigravity/gemini-pro-orchestrator-neon",
+        modeId: "full-access",
+      },
+    });
+    expect(fresh.send).toHaveBeenCalledWith("new version", {
+      attachments: [expect.objectContaining({ contextKind: "chat_history" })],
+    });
+    expect(original.archive).toHaveBeenCalledOnce();
+  });
+
+  it("extracts daemon-stored user prompt image paths across timeline pages", async () => {
+    const withImages: Entry = {
+      ...row(1, "look at this", "user", "m1", "c1"),
+      item: {
+        type: "user_message",
+        text: "look at this",
+        messageId: "m1",
+        clientMessageId: "c1",
+        images: [
+          { id: "upload-1", fileName: "shot.png", mimeType: "image/png", path: "/home/alice/.paseo/uploads/u1/shot.png" },
+          { id: "bad", path: "   " },
+        ],
+      } as Entry["item"],
+    };
+    const plain = row(3, "text only", "user", "m3");
+    const refetch = vi.fn(async (options: { direction: string }) =>
+      options.direction === "tail" ? page([plain], true) : page([withImages, row(2, "ok", "assistant")]));
+    const original = {
+      id: "source",
+      refresh: vi.fn(async () => ({ agent: { id: "source" } })),
+      timeline: { refetch },
+    };
+    const paseo = { agents: { ref: vi.fn(() => original) } } as unknown as PaseoApi;
+    const actions = createConversationActions(async () => null);
+
+    await expect(actions.promptImages(paseo, "source")).resolves.toEqual([
+      {
+        messageId: "m1",
+        clientMessageId: "c1",
+        timestampMs: 1000,
+        images: [{ id: "upload-1", fileName: "shot.png", mimeType: "image/png", path: "/home/alice/.paseo/uploads/u1/shot.png" }],
+      },
+    ]);
+  });
+});

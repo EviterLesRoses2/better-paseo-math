@@ -13,7 +13,7 @@ export function installComposerBridge(client: PluginClientContext) {
 
 export async function focusAgentComposer(agentId: string, draft?: string, resolve = resolveComposers) {
   if (!resolve) throw new Error("This Paseo client cannot open the conversation's composer.");
-  const deadline = Date.now() + 3_000;
+  const deadline = Date.now() + 8_000;
   for (let delay = 50; ; delay = Math.min(delay * 2, 500)) {
     const [composer] = resolve({ agentId });
     if (composer) {

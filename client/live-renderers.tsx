@@ -37,6 +37,7 @@ import { useTurnFooter, useTurnWork, type WorkAnchor } from "./state/turn-footer
 import { TurnWorkCard } from "./components/turn-work-card";
 import { standardFoldActive } from "./tools/standard-fold";
 import { setPromptUsage, usePromptUsage } from "./state/prompt-usage";
+import { usePromptImages } from "./state/prompt-images";
 import { useAgentMessageSender } from "./state/agent-message-senders";
 import { useTimelineLevelPill } from "./timeline-level-control";
 import { useFooterModel } from "./state/footer-model";
@@ -1138,6 +1139,11 @@ function LiveUserMessageRendererBody({
   const atMs = timestamp.getTime();
   const promptKey = item.data.messageId ?? `at:${atMs}`;
   const hostSlotKey = useRef(`prompt:${agentId}:${item.data.messageId ?? atMs}`).current;
+  const promptImages = usePromptImages(agentId, {
+    messageId: item.data.messageId,
+    clientMessageId: item.data.clientMessageId,
+    timestampMs: atMs,
+  });
 
   // The same envelopes reach this item kind on some hosts and on history
   // replay. A job result is not something the user said, so it never takes the
@@ -1161,6 +1167,7 @@ function LiveUserMessageRendererBody({
         <SelectionTranslationScope agentId={agentId} kind="user_message" streaming={false}><UserMessage
           text={item.data.text}
           images={item.data.images}
+          promptImages={promptImages}
           timestamp={timestamp}
           tokens={tokens}
           compact={layout.compact}

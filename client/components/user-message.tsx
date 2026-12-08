@@ -9,6 +9,9 @@ import { FadeIn } from "../ui/fade-in";
 import { formatStamp } from "../ui/time";
 import { contentTextProps, contentTextStyle } from "../ui/content-text";
 import { TYPE } from "../ui/tokens/typography";
+import type { PromptImage } from "../../shared/conversation-actions-rpc";
+import { useImageFile } from "../image-file";
+import { ImageViewer } from "./image-viewer";
 import { unselectable } from "./selection";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 import { selectableSurface } from "./selection";
@@ -30,6 +33,8 @@ interface UserMessageProps {
   timestamp?: Date;
   /** Pasted or attached images, as anything `<Image>` accepts. */
   images?: string[];
+  /** Daemon-backed attachment image descriptors read via `file.image`. */
+  promptImages?: readonly PromptImage[];
   tokens: ExtendedThemeTokens;
   /** Absent until the turn reports usage, and absent entirely for turns this
    * client did not observe live — usage is not persisted on timeline items. */
@@ -79,10 +84,118 @@ const IS_WEB = Platform.OS === "web";
  * has to hunt for. A press on the usage opens the in / cached / out figures
  * in place, below that line.
  */
+interface ViewingImage {
+  uri: string;
+  width: number | null;
+  height: number | null;
+  label: string;
+  path?: string;
+}
+
+const MAX_PROMPT_IMAGE_WIDTH = 320;
+const MAX_PROMPT_IMAGE_HEIGHT = 200;
+
+function promptImageFrame(width: number | null, height: number | null) {
+  if (width && height && width > 0 && height > 0) {
+    const ratio = width / height;
+    const fittedWidth = Math.min(width, MAX_PROMPT_IMAGE_WIDTH, MAX_PROMPT_IMAGE_HEIGHT * ratio);
+    return {
+      width: fittedWidth,
+      maxWidth: "100%" as const,
+      maxHeight: MAX_PROMPT_IMAGE_HEIGHT,
+      aspectRatio: ratio,
+    };
+  }
+  return {
+    width: 240,
+    maxWidth: "100%" as const,
+    height: 160,
+  };
+}
+
+function PromptImageTile({
+  image,
+  tokens,
+  onOpen,
+}: {
+  image: PromptImage;
+  tokens: ExtendedThemeTokens;
+  onOpen(image: ViewingImage): void;
+}) {
+  const file = useImageFile(image.path, null);
+  const label = image.fileName ?? "Attached image";
+  if (file === null) {
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.xs,
+          paddingHorizontal: space.sm,
+          paddingVertical: space.xs,
+          borderRadius: radiusV2.block,
+          backgroundColor: tokens.v2.surface1,
+        }}
+      >
+        <Icon name="Image" size={14} color={tokens.userTextMuted} />
+        <Text numberOfLines={1} style={{ fontFamily: tokens.fontUi, fontSize: TYPE.caption.size, color: tokens.userTextMuted }}>
+          {label}
+        </Text>
+      </View>
+    );
+  }
+  if (!file.dataUri) {
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.xs,
+          paddingHorizontal: space.sm,
+          paddingVertical: space.xs,
+          borderRadius: radiusV2.block,
+          backgroundColor: tokens.v2.surface1,
+        }}
+      >
+        <Icon name="ImageOff" size={14} color={tokens.userTextMuted} />
+        <Text numberOfLines={1} style={{ fontFamily: tokens.fontUi, fontSize: TYPE.caption.size, color: tokens.userTextMuted }}>
+          {file.error ? `${label} (${file.error})` : label}
+        </Text>
+      </View>
+    );
+  }
+  const frame = promptImageFrame(file.width, file.height);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${label}`}
+      onPress={() => onOpen({ uri: file.dataUri!, width: file.width, height: file.height, label, path: image.path })}
+      style={({ pressed }) => [
+        frame,
+        {
+          borderRadius: radiusV2.block,
+          backgroundColor: tokens.v2.surface1,
+          overflow: "hidden",
+          opacity: pressed ? 0.85 : 1,
+        },
+        IS_WEB ? ({ cursor: "zoom-in" } as never) : null,
+      ]}
+    >
+      <Image
+        source={{ uri: file.dataUri }}
+        style={{ width: "100%", height: "100%" }}
+        resizeMode="contain"
+        accessibilityLabel={label}
+      />
+    </Pressable>
+  );
+}
+
 export function UserMessage({
   text,
   timestamp,
   images,
+  promptImages,
   tokens,
   usage,
   pending = false,
@@ -92,6 +205,7 @@ export function UserMessage({
   onEdit,
   onFork,
 }: UserMessageProps) {
+  const [viewingImage, setViewingImage] = useState<ViewingImage | null>(null);
   // The shared copy path: the icon turns into a check for 1.2 s, a failure
   // is a toast, and the timer is cleared on unmount.
   const { copied, copy } = useCopy();
@@ -177,23 +291,55 @@ export function UserMessage({
       style={styles.column}
     >
       <View style={styles.bubble}>
-        <Text ref={scopeData ? bindScope : undefined} selectable {...selectionColorProps()} {...contentTextProps()} {...(scopeData ? surfaceProps(selectionSurface, { dataSet: scopeData } as never) : {})} style={[styles.text, contentTextStyle()]}>
-          {text}
-        </Text>
-        {images?.length ? (
-          <View style={styles.imageRow}>
-            {images.map((uri) => (
-              <Image
+        {text.length > 0 ? (
+          <Text ref={scopeData ? bindScope : undefined} selectable {...selectionColorProps()} {...contentTextProps()} {...(scopeData ? surfaceProps(selectionSurface, { dataSet: scopeData } as never) : {})} style={[styles.text, contentTextStyle()]}>
+            {text}
+          </Text>
+        ) : null}
+        {images?.length || promptImages?.length ? (
+          <View style={[styles.imageRow, text.length === 0 ? { marginTop: 0 } : null]}>
+            {images?.map((uri) => (
+              <Pressable
                 key={uri}
-                source={{ uri }}
-                style={styles.image}
-                resizeMode="contain"
-                accessibilityLabel="Attached image"
+                accessibilityRole="button"
+                accessibilityLabel="Open attached image"
+                onPress={() => setViewingImage({ uri, width: null, height: null, label: "Attached image" })}
+                style={({ pressed }) => [
+                  { opacity: pressed ? 0.85 : 1 },
+                  IS_WEB ? ({ cursor: "zoom-in" } as never) : null,
+                ]}
+              >
+                <Image
+                  source={{ uri }}
+                  style={styles.image}
+                  resizeMode="contain"
+                  accessibilityLabel="Attached image"
+                />
+              </Pressable>
+            ))}
+            {promptImages?.map((image) => (
+              <PromptImageTile
+                key={image.id}
+                image={image}
+                tokens={tokens}
+                onOpen={setViewingImage}
               />
             ))}
           </View>
         ) : null}
       </View>
+      {viewingImage ? (
+        <ImageViewer
+          open
+          onClose={() => setViewingImage(null)}
+          uri={viewingImage.uri}
+          width={viewingImage.width}
+          height={viewingImage.height}
+          label={viewingImage.label}
+          tokens={tokens}
+          path={viewingImage.path}
+        />
+      ) : null}
       <View style={styles.trailing}>
         <Pressable
           onPress={handleCopy}
